@@ -1,0 +1,24 @@
+// Logic/invariant tests: node web/tests.js
+const fs = require("fs"), assert = require("assert");
+const src = fs.readFileSync(__dirname + "/lab.js", "utf8");
+new Function(src.replace('"use strict";', "")); // syntax check (not run)
+// extract MAT_DEFS + PARAMS and evaluate them alone
+const head = src.slice(src.indexOf("const MAT_DEFS"), src.indexOf("const STORE_KEY"));
+const { MAT_DEFS, PARAMS } = new Function(head + ";return {MAT_DEFS,PARAMS};")();
+let n = 0; const ok = (c, m) => { assert(c, m); n++; console.log("ok -", m); };
+ok(Object.keys(MAT_DEFS).join() === "grass,mud,water,sand,rock,snow", "six materials");
+for (const k in MAT_DEFS) for (const [pk,,lo,hi] of PARAMS)
+  ok(MAT_DEFS[k][pk] >= lo && MAT_DEFS[k][pk] <= hi, `${k}.${pk} in range`);
+ok(MAT_DEFS.water.reflect > MAT_DEFS.rock.reflect, "water reflects most");
+ok(MAT_DEFS.water.lightIn > MAT_DEFS.mud.lightIn, "water lets light through");
+ok(MAT_DEFS.rock.depth >= MAT_DEFS.snow.depth, "rock deepest");
+for (const needle of ["normalCanvas","displacementMap","anisotropy","LinearMipmapLinearFilter",
+  "transmission","clearcoat","sheen","heightAt(ox,oz)","InstancedMesh","setColorAt",
+  "localStorage","__nativePadState","roundRect","labelSprite"])
+  ok(src.includes(needle), "has " + needle);
+ok(!/grass[\s\S]{0,200}normalMap/.test(src.split("procedural grass blades")[1].split("COUNT")[0]),
+   "grass blades: no normal/depth texture");
+ok((src.match(/add\(scaleUV/g) || []).length >= 6, "floor/wall/curved/slanted per bay");
+const html = fs.readFileSync(__dirname + "/index.html", "utf8");
+ok(html.includes("Texture Lab v1.0") && html.includes('id="tune"'), "UI present");
+console.log(n + " tests passed");
