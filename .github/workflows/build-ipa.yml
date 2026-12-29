@@ -1,0 +1,53 @@
+name: Build Texture Lab IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "TextureLab/**"
+      - "TextureLab.xcodeproj/**"
+      - "web/**"
+      - ".github/workflows/build-ipa.yml"
+
+concurrency:
+  group: build-texture-lab
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Logic tests + bundle web game
+        run: |
+          node web/tests.js
+          python3 web/build.py
+          test -s TextureLab/game.html
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project TextureLab.xcodeproj \
+            -target TextureLab \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package IPA
+        run: |
+          APP=$(find build -name "TextureLab.app" -maxdepth 3 | head -1)
+          echo "App: $APP"
+          test -n "$APP"
+          ls -la "$APP"
+          test -s "$APP/game.html"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry "Texture Lab v1.0.ipa" Payload
+          ls -lh "Texture Lab v1.0.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Texture-Lab-IPA
+          path: "Texture Lab v1.0.ipa"
