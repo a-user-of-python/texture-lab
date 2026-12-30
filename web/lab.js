@@ -1,5 +1,8 @@
 "use strict";
-/* Texture Lab v2.0 — walkable material test world for Sky Bounty textures.
+/* Texture Lab v2.1 — walkable material test world for Sky Bounty textures.
+   v2.1: shootable materials (snow/sand particle bursts, rock cracks only
+   on impact, grass trample), soil-simulation grass colour, multi-map
+   procedural water waves with the transmission pass removed for speed.
    Six materials, each on floor / wall / curved / slanted surfaces.
    Procedural 1024px albedo + height -> normal + roughness, anisotropy,
    mipmaps: crisp up close, no blur. Sliders tune depth / roughness /
@@ -8,15 +11,15 @@
 // ---------- material parameter defaults (also read by tests) ----------
 const MAT_DEFS = {
   grass:{label:"Grass", depth:0.85, rough:0.80, reflect:0.22, lightIn:0.55, tile:1.0, wet:0.25, glint:0.05,
-    note:"Delighted albedo + thatch/dirt, waxy blade roughness, backlit translucency (CryEngine vegetation)."},
+    note:"Soil simulation drives colour: moist rich soil = deep green, dry = straw, trampled = brown. Shoot/walk to trample."},
   mud:{label:"Mud", depth:1.15, rough:0.62, reflect:0.55, lightIn:0.08, tile:1.0, wet:0.85, glint:0.0,
     note:"Three wet states: damp darkening (albedo squared), film, flat puddles roughness 0.06 (RDR2-style wetness)."},
   water:{label:"Water", depth:0.70, rough:0.10, reflect:1.00, lightIn:0.70, tile:1.0, wet:1.0, glint:0.35,
-    note:"Dual-scrolling normals + Fresnel: mirror at grazing, see-through looking down. Foam on crests."},
+    note:"Procedural multi-map waves: swell normal + chop normal + foam mask, Fresnel sky mirror. No transmission pass."},
   sand:{label:"Sand", depth:0.80, rough:0.95, reflect:0.22, lightIn:0.25, tile:1.0, wet:0.15, glint:0.85,
     note:"Macro ripples + micro grain glints: sparse near-zero-roughness specks catch low sun (Horizon sand)."},
   rock:{label:"Rock", depth:1.50, rough:0.82, reflect:0.30, lightIn:0.05, tile:1.0, wet:0.20, glint:0.15,
-    note:"Macro strata / meso facets / micro grain, cavity AO + moss in hollows, slope-proof detail."},
+    note:"Clean strata/facets, no baked cracks — shoot it and cracks appear at the impact point."},
   snow:{label:"Snow", depth:0.55, rough:0.58, reflect:0.50, lightIn:0.65, tile:1.0, wet:0.10, glint:1.0,
     note:"Blue subsurface shadow, hashed crystal glints twinkling with view+sun, soft drift normals (RDR2 snow)."},
 };
@@ -113,17 +116,23 @@ const PAINTERS = {
     const f=fbmFactory(11), f2=fbmFactory(77);
     const p=paintBase((u,v)=>{
       const patch=f(u,v), fine=f2(u*3%1,v*3%1);
-      let c=mixc([38,92,34],[86,150,52],patch);
-      c=mixc(c,[122,96,58],clamp01((0.34-patch)*2.4)*0.75);      // dirt patches
-      c=mixc(c,[150,190,80],clamp01((fine-0.62)*2.2)*0.5);        // sunlit tips
-      return [c[0],c[1],c[2], 0.35+fine*0.65, lerp(0.68,0.96,clamp01((0.34-patch)*2.4))];
+      // soil-driven palette, desaturated: moist deep green, dry straw,
+      // bare soil — variation at three scales so it never reads flat/plastic
+      let c=mixc([44,84,36],[78,122,48],patch);
+      c=mixc(c,[140,124,70],clamp01((0.42-patch)*2.0)*0.55);       // dry straw zones
+      c=mixc(c,[104,82,54],clamp01((0.30-patch)*2.6)*0.8);         // bare soil
+      c=mixc(c,[28,58,30],clamp01((patch-0.66)*2.4)*0.55);        // moist shade
+      c=mixc(c,[128,156,74],clamp01((fine-0.68)*2.6)*0.35);       // sunlit tips
+      const rough=lerp(0.86,0.98,clamp01((0.42-patch)*2.0));       // matte, not waxy
+      return [c[0],c[1],c[2], 0.25+fine*0.85, rough];
     });
     // thousands of individual blades, wrapped for tiling
     const r=rng(5), ctx=p.aCtx;
     for(let i=0;i<26000;i++){
       const x=r()*S,y=r()*S,len=7+r()*15,lean=(r()-0.5)*7;
-      const g=90+r()*110;
-      ctx.strokeStyle=`rgb(${(g*0.45)|0},${g|0},${(g*0.38)|0})`;
+      const g=70+r()*95, dry=r()<0.18;
+      ctx.strokeStyle=dry?`rgb(${(g*1.35)|0},${(g*1.15)|0},${(g*0.5)|0})`
+                         :`rgb(${(g*0.42)|0},${g|0},${(g*0.36)|0})`;
       ctx.globalAlpha=0.55+r()*0.45; ctx.lineWidth=1+r()*1.4;
       for(const dx of [-S,0,S]) for(const dy of [-S,0,S]){
         ctx.beginPath(); ctx.moveTo(x+dx,y+dy);
@@ -153,15 +162,17 @@ const PAINTERS = {
     return p;
   },
   water(){
-    const f=fbmFactory(41);
+    // Base albedo is just deep-water colour variation; the actual waves
+    // come from three procedural maps in the shader (swell normal, chop
+    // normal, foam mask — see makeWaveMaps), all scrolling differently.
+    const f=fbmFactory(41), f2=fbmFactory(47);
     const p=paintBase((u,v)=>{
-      const wave=Math.sin((u*6+v*2.2)*6.2832+f(u,v)*5)*0.5+0.5;
-      const n=f(u*2%1,v*2%1);
-      let c=mixc([10,58,104],[38,162,186],wave*0.6+n*0.4); c=mixc(c,[86,196,196],clamp01((n-0.68)*2.6)*0.5);
-      c=mixc(c,[120,220,230],clamp01((wave-0.86)*5)*0.55);         // crest light
-      return [c[0],c[1],c[2], wave*0.8+n*0.2, 0.10];
+      const depth=f(u,v), n=f2(u*2%1,v*2%1);
+      let c=mixc([6,42,82],[16,96,138],depth);
+      c=mixc(c,[30,140,160],clamp01((n-0.6)*2.2)*0.45);           // shallow patches
+      c=mixc(c,[8,60,96],clamp01((0.36-depth)*2.2)*0.6);          // deep pools
+      return [c[0],c[1],c[2], 0.5, 0.08];
     });
-    speckle(p.aCtx,43,1600,["#dff6ff","#aee6f2"],0.7,2.2,0.55);    // foam flecks
     return p;
   },
   sand(){
@@ -188,14 +199,19 @@ const PAINTERS = {
       c=mixc(c,[74,96,52],clamp01((0.34-n)*2.6)*clamp01((f(u,v)-0.45)*2.4)*0.55); // moss in hollows
       return [c[0],c[1],c[2], 0.3+strata*0.4+n*0.45, 0.9];
     });
+    // v2.1: NO baked cracks in the base texture — cracks are impact
+    // decals spawned where shots land. Facet shading only here.
     const r=rng(71), ctx=p.aCtx;
-    ctx.strokeStyle="rgba(38,36,38,0.9)";
-    for(let i=0;i<170;i++){
-      let x=r()*S,y=r()*S; ctx.lineWidth=0.8+r()*2.4; ctx.beginPath(); ctx.moveTo(x,y);
-      const steps=3+(r()*6|0);
-      for(let k=0;k<steps;k++){ x+=(r()-0.5)*130; y+=(r()-0.3)*90; ctx.lineTo(x,y); }
-      ctx.stroke();
+    for(let i=0;i<420;i++){                                        // facet chips
+      const x=r()*S,y=r()*S,w=8+r()*36,h=5+r()*18;
+      ctx.globalAlpha=0.10+r()*0.16;
+      ctx.fillStyle=r()<0.5?"#c2beb6":"#5e5a5a";
+      ctx.beginPath();
+      ctx.moveTo(x,y); ctx.lineTo(x+w,y+(r()-0.5)*8);
+      ctx.lineTo(x+w*0.7,y+h); ctx.lineTo(x+w*0.2,y+h*0.8);
+      ctx.closePath(); ctx.fill();
     }
+    ctx.globalAlpha=1;
     speckle(ctx,73,9000,["#b8b4ae","#6c6868","#8c8884"],0.6,2.6,0.8);
     return p;
   },
@@ -257,14 +273,70 @@ function detailHeight(height,amt,seed){
   return out;
 }
 
+// ---------- procedural wave maps (water) ----------
+// Three tileable 512px maps determine the waves together:
+//  1. swell normal  — large slow directional waves
+//  2. chop normal   — small fast cross waves, different direction
+//  3. foam mask     — crest foam + sparkle, thresholded in shader
+// Integer wave frequencies => perfectly tileable. 512px keeps the
+// per-frame sampling cheap on phone GPUs.
+function waveHeightField(size,waves,noiseSeed,noiseAmt){
+  const h=new Float32Array(size*size), nf=fbmFactory(noiseSeed);
+  for(let y=0;y<size;y++) for(let x=0;x<size;x++){
+    const u=x/size, v=y/size; let val=0, tot=0;
+    for(const [fx,fy,amp,ph] of waves){
+      val+=Math.sin((u*fx+v*fy)*6.28318+ph)*amp; tot+=amp; }
+    h[y*size+x]=0.5+0.5*(val/tot)+(nf(u,v)-0.5)*noiseAmt;
+  }
+  return h;
+}
+function normalCanvasSized(height,size,strength){
+  const c=document.createElement("canvas"); c.width=c.height=size;
+  const ctx=c.getContext("2d"), img=ctx.createImageData(size,size);
+  const h=(x,y)=>height[(((y%size)+size)%size)*size+(((x%size)+size)%size)];
+  for(let y=0;y<size;y++) for(let x=0;x<size;x++){
+    const dx=(h(x-1,y-1)+2*h(x-1,y)+h(x-1,y+1))-(h(x+1,y-1)+2*h(x+1,y)+h(x+1,y+1));
+    const dy=(h(x-1,y-1)+2*h(x,y-1)+h(x+1,y-1))-(h(x-1,y+1)+2*h(x,y+1)+h(x+1,y+1));
+    let nx=dx*strength, ny=dy*strength, nz=1;
+    const inv=1/Math.hypot(nx,ny,nz); nx*=inv; ny*=inv; nz*=inv;
+    const i=(y*size+x)*4;
+    img.data[i]=(nx*0.5+0.5)*255; img.data[i+1]=(ny*0.5+0.5)*255;
+    img.data[i+2]=(nz*0.5+0.5)*255; img.data[i+3]=255;
+  }
+  ctx.putImageData(img,0,0); return c;
+}
+function makeWaveMaps(){
+  const WS=512;
+  const swellH=waveHeightField(WS,[[3,1,1,0],[5,-2,0.6,1.7],[2,4,0.45,3.9],[7,3,0.3,0.6]],401,0.22);
+  const chopH=waveHeightField(WS,[[11,-6,1,2.1],[17,9,0.55,0.4],[-8,14,0.5,4.4],[23,-13,0.3,1.2]],409,0.3);
+  // foam mask: high where swell crests, broken up by chop + noise
+  const foam=document.createElement("canvas"); foam.width=foam.height=WS;
+  const fx=foam.getContext("2d"), img=fx.createImageData(WS,WS);
+  const nf=fbmFactory(419);
+  for(let y=0;y<WS;y++) for(let x=0;x<WS;x++){
+    const i=y*WS+x;
+    const crest=clamp01((swellH[i]-0.72)*4.2);
+    const broken=clamp01(crest*(0.35+chopH[i]*0.9)*(0.4+nf(x/WS*3%1,y/WS*3%1)*1.1));
+    const sparkle=clamp01((chopH[i]-0.86)*6)*0.5;
+    const v=Math.round(clamp01(broken+sparkle)*255);
+    img.data[i*4]=v; img.data[i*4+1]=Math.round(clamp01(swellH[i])*255);
+    img.data[i*4+2]=Math.round(clamp01(chopH[i])*255); img.data[i*4+3]=255;
+  }
+  fx.putImageData(img,0,0);
+  return {swell:normalCanvasSized(swellH,WS,1.6),
+          chop:normalCanvasSized(chopH,WS,2.4), foam};
+}
+
 // ---------- renderer / scene ----------
 const canvas=document.getElementById("c");
 const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:"high-performance"});
-renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+// v2.1 perf: pixel ratio capped at 1.75 (was 2) — big fragment saving
+// on phone GPUs with minimal visible difference at arm's length.
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.75));
 renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.12;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
-const maxAniso=renderer.capabilities.getMaxAnisotropy();
+const maxAniso=Math.min(8,renderer.capabilities.getMaxAnisotropy());
 const scene=new THREE.Scene();
 scene.background=new THREE.Color(0x87b5d9);
 scene.fog=new THREE.Fog(0x9fc4e2,90,240);
@@ -319,22 +391,35 @@ function tex(cnv,srgb){
 // staged wetness (damp darken -> film -> flat puddle), hashed crystal
 // glints (snow/sand), backlit translucency (grass/snow), water Fresnel.
 const KIND={grass:0,mud:1,water:2,sand:3,rock:4,snow:5};
+const _wave=makeWaveMaps();
+const WAVE_TEX={swell:tex(_wave.swell),chop:tex(_wave.chop),foam:tex(_wave.foam)};
 const labUniforms={uTime:{value:0},uSunDir:{value:new THREE.Vector3(0,1,0)}};
 function enhanceMaterial(key,m){
   const uni={uTime:labUniforms.uTime,uSunDir:labUniforms.uSunDir,
     uWet:{value:MAT_DEFS[key].wet},uGlint:{value:MAT_DEFS[key].glint},
-    uLightIn:{value:MAT_DEFS[key].lightIn},uKind:{value:KIND[key]}};
+    uLightIn:{value:MAT_DEFS[key].lightIn},uKind:{value:KIND[key]},
+    uWaveSwell:{value:WAVE_TEX.swell},uWaveChop:{value:WAVE_TEX.chop},
+    uWaveFoam:{value:WAVE_TEX.foam}};
   m.userData.uni=uni;
   m.onBeforeCompile=sh=>{
     Object.assign(sh.uniforms,uni);
-    sh.vertexShader="varying vec3 vLabWP; varying vec3 vLabWN;\n"+sh.vertexShader.replace(
+    sh.vertexShader="varying vec3 vLabWP; varying vec3 vLabWN;\n"+
+      "uniform float uTime; uniform float uKind;\n"+sh.vertexShader.replace(
       "#include <displacementmap_vertex>",
       `#include <displacementmap_vertex>
+       if(uKind>1.5&&uKind<2.5){ // water surface actually undulates
+         vec4 wp0=modelMatrix*vec4(transformed,1.0);
+         float wv=sin(wp0.x*0.55+uTime*1.35)*0.5
+                 +sin(wp0.z*0.42-uTime*1.05)*0.35
+                 +sin((wp0.x+wp0.z)*0.23+uTime*0.7)*0.4;
+         transformed+=objectNormal*wv*0.035;
+       }
        vLabWP=(modelMatrix*vec4(transformed,1.0)).xyz;
        vLabWN=normalize(mat3(modelMatrix)*objectNormal);`);
     sh.fragmentShader=(`
       varying vec3 vLabWP; varying vec3 vLabWN;
       uniform float uTime,uWet,uGlint,uLightIn,uKind; uniform vec3 uSunDir;
+      uniform sampler2D uWaveSwell,uWaveChop,uWaveFoam;
       float gLabWet; float gLabPuddle; vec2 gLabP;
       float labHash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
       float labNoise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f);
@@ -358,12 +443,40 @@ function enhanceMaterial(key,m){
         diffuseColor.rgb=mix(diffuseColor.rgb,
           pow(max(diffuseColor.rgb,vec3(0.001)),vec3(1.38))*0.72,
           clamp(gLabWet*0.9+gLabPuddle*0.6,0.0,1.0));
+        if(uKind<0.5){ // grass: soil patches break the flat plastic read
+          float soil=labFbm(gLabP*0.16+11.3);
+          float dry=labFbm(gLabP*0.45+4.9);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.42,0.36,0.16),
+            smoothstep(0.58,0.80,soil)*0.45);                 // dry straw soil
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.10,0.24,0.10),
+            smoothstep(0.60,0.82,labFbm(gLabP*0.22+23.7))*0.40); // moist rich
+          diffuseColor.rgb*=0.88+0.24*dry;                    // blade-scale grain
+        }
+        if(uKind>1.5&&uKind<2.5){ // water foam from foam mask map
+          vec2 fuv=gLabP*0.055+vec2(uTime*0.006,uTime*0.004);
+          vec3 fm=texture2D(uWaveFoam,fuv).rgb;
+          float foam=smoothstep(0.42,0.85,fm.r
+            +0.25*sin(uTime*0.9+fm.g*12.56));
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.92,0.98,1.0),foam*0.75);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.10,0.45,0.55),
+            fm.b*0.25);                                       // chop tint
+        }
       }`)
     .replace("#include <roughnessmap_fragment>",`#include <roughnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,0.34,gLabWet*0.65);   // damp film
       roughnessFactor=mix(roughnessFactor,0.06,gLabPuddle);     // standing water`)
     .replace("#include <normal_fragment_maps>",`#include <normal_fragment_maps>
-      normal=normalize(mix(normal,nonPerturbedNormal,gLabPuddle*0.88)); // flat puddle`)
+      normal=normalize(mix(normal,nonPerturbedNormal,gLabPuddle*0.88)); // flat puddle
+      if(uKind>1.5&&uKind<2.5){
+        // two procedural normal maps, different scale/direction/speed:
+        // swell (large, slow) + chop (small, fast, cross-current)
+        vec2 uv1=gLabP*0.045+vec2(uTime*0.0085,uTime*0.0052);
+        vec2 uv2=gLabP*0.16+vec2(-uTime*0.021,uTime*0.016);
+        vec3 n1=texture2D(uWaveSwell,uv1).xyz*2.0-1.0;
+        vec3 n2=texture2D(uWaveChop,uv2).xyz*2.0-1.0;
+        vec3 wp=vec3(n1.x*0.75+n2.x*0.45,0.0,n1.y*0.75+n2.y*0.45);
+        normal=normalize(normal+mat3(viewMatrix)*wp*0.55);
+      }`)
     .replace("#include <opaque_fragment>",`
       { vec3 wn=normalize(vLabWN);
         vec3 vd=normalize(cameraPosition-vLabWP);
@@ -386,7 +499,7 @@ function enhanceMaterial(key,m){
         }
         // backlit translucency: grass glow / snow subsurface wrap
         float back=pow(max(dot(vd,-normalize(uSunDir)),0.0),3.0);
-        if(uKind<0.5) outgoingLight+=vec3(0.30,0.72,0.16)*back*uLightIn*0.55;
+        if(uKind<0.5) outgoingLight+=vec3(0.26,0.58,0.14)*back*uLightIn*0.34;
         if(uKind>4.5) outgoingLight+=vec3(0.55,0.68,0.95)*back*uLightIn*0.45;
         // water: extra Fresnel sky mirror at grazing angles
         if(uKind>1.5&&uKind<2.5){
@@ -425,12 +538,16 @@ function applyMat(key){
   m.roughness=s.rough;                       // multiplies roughnessMap
   m.envMapIntensity=0.15+s.reflect*0.95;     // reflected light
   m.specularIntensity=Math.min(1.4,0.25+s.reflect*0.8);
-  m.clearcoat=(key==="water"||key==="mud")?Math.min(1,s.reflect):s.reflect*0.22;
+  m.clearcoat=(key==="water")?Math.min(0.7,s.reflect*0.7)
+             :(key==="mud")?Math.min(1,s.reflect):0; // clearcoat = plastic on grass/rock
   m.clearcoatRoughness=0.22;
-  // light-in: true transmission where it reads (water/snow), sheen glow else
-  m.transmission=(key==="water")?s.lightIn*0.85:(key==="snow")?s.lightIn*0.35:0;
-  m.thickness=key==="water"?1.6:0.6;
-  m.sheen=(key==="grass"||key==="snow"||key==="sand")?s.lightIn:0;
+  // v2.1 perf: NO transmission anywhere. transmission>0 forces Three.js
+  // to re-render the whole opaque scene into a transmission target every
+  // frame — that was the water lag. Light-in is faked cheaper: opacity +
+  // Fresnel shader (water), sheen + backlit wrap (snow/grass/sand).
+  m.transmission=0;
+  if(key==="water") m.opacity=0.80+s.lightIn*0.18;
+  m.sheen=(key==="snow")?s.lightIn:(key==="grass"||key==="sand")?s.lightIn*0.45:0;
   m.sheenColor=new THREE.Color(key==="grass"?0x9fe870:0xffffff);
   m.sheenRoughness=0.55;
   m.emissive=new THREE.Color(key==="water"?0x0a3a55:key==="snow"?0x36455c:0x000000);
@@ -462,6 +579,7 @@ function labelSprite(text){
   sp.scale.set(6.4,1.6,1); return sp;
 }
 const bayCenters={};
+const shootables=[]; // meshes shots can hit, userData.matKey says what they are
 const keys=Object.keys(MAT_DEFS);
 keys.forEach((key,i)=>{
   const ang=(i-(keys.length-1)/2)*0.42, R=34;
@@ -472,21 +590,23 @@ keys.forEach((key,i)=>{
   const add=(geo,x,y,z,rx=0,ry=0,rz=0)=>{
     const mesh=new THREE.Mesh(geo,mat);
     mesh.position.set(x,y,z); mesh.rotation.set(rx,ry,rz);
-    mesh.castShadow=true; mesh.receiveShadow=true; g.add(mesh); return mesh; };
-  // floor (high segment count so displacement has real 3D depth)
-  add(scaleUV(new THREE.PlaneGeometry(13,13,96,96),1.6,1.6),0,0.02,0,-Math.PI/2);
+    mesh.castShadow=true; mesh.receiveShadow=true; g.add(mesh);
+    mesh.userData.matKey=key; shootables.push(mesh); return mesh; };
+  // floor (segments so displacement has real 3D depth; v2.1 trimmed
+  // counts — 64x64 still displaces smoothly, far fewer vertices)
+  add(scaleUV(new THREE.PlaneGeometry(13,13,64,64),1.6,1.6),0,0.02,0,-Math.PI/2);
   // back wall
-  add(scaleUV(new THREE.PlaneGeometry(13,6.5,96,48),1.6,0.8),0,3.25,-6.4);
+  add(scaleUV(new THREE.PlaneGeometry(13,6.5,64,32),1.6,0.8),0,3.25,-6.4);
   // curved drum (open cylinder segment you can walk around/inside edge)
-  add(scaleUV(new THREE.CylinderGeometry(2.6,2.6,5.2,64,24,true,-0.4,2.4),1.4,0.9),
+  add(scaleUV(new THREE.CylinderGeometry(2.6,2.6,5.2,48,16,true,-0.4,2.4),1.4,0.9),
       -3.9,2.6,-2.2,0,0.5);
   // curved sphere cap
-  add(scaleUV(new THREE.SphereGeometry(2.1,56,36,0,Math.PI*2,0,Math.PI*0.62),1.2,0.8),
+  add(scaleUV(new THREE.SphereGeometry(2.1,40,24,0,Math.PI*2,0,Math.PI*0.62),1.2,0.8),
       4.1,0.1,-2.6);
   // slanted ramp
-  add(scaleUV(new THREE.PlaneGeometry(5.4,7.5,48,64),0.8,1.0),3.6,1.55,1.6,-Math.PI/2+0.62);
+  add(scaleUV(new THREE.PlaneGeometry(5.4,7.5,32,40),0.8,1.0),3.6,1.55,1.6,-Math.PI/2+0.62);
   // plinth block (sharp edges + top face)
-  add(scaleUV(new THREE.BoxGeometry(2.4,1.5,2.4,24,16,24),0.5,0.5),-4.0,0.75,2.4);
+  add(scaleUV(new THREE.BoxGeometry(2.4,1.5,2.4,16,12,16),0.5,0.5),-4.0,0.75,2.4);
   const lab=labelSprite(MAT_DEFS[key].label); lab.position.set(0,7.6,-6.2); g.add(lab);
   scene.add(g);
 });
@@ -494,9 +614,11 @@ keys.forEach((key,i)=>{
 {
   const ground=new THREE.Mesh(scaleUV(new THREE.CircleGeometry(95,72),10,10),MATS.grass.mat);
   ground.rotation.x=-Math.PI/2; ground.position.y=-0.04; ground.receiveShadow=true;
+  ground.userData.matKey="grass"; shootables.push(ground);
   scene.add(ground);
-  const path=new THREE.Mesh(scaleUV(new THREE.PlaneGeometry(7,52,24,96),1,7),MATS.sand.mat);
+  const path=new THREE.Mesh(scaleUV(new THREE.PlaneGeometry(7,52,24,64),1,7),MATS.sand.mat);
   path.rotation.x=-Math.PI/2; path.position.set(0,0.0,-6); path.receiveShadow=true;
+  path.userData.matKey="sand"; shootables.push(path);
   scene.add(path);
 }
 
@@ -522,7 +644,9 @@ function heightAt(x,z){
   }
   geo.computeVertexNormals(); scaleUV(geo,12,6);
   const terr=new THREE.Mesh(geo,MATS.grass.mat);
-  terr.receiveShadow=true; terr.castShadow=false; scene.add(terr);
+  terr.receiveShadow=true; terr.castShadow=false;
+  terr.userData.matKey="grass"; shootables.push(terr);
+  scene.add(terr);
   const lab=labelSprite("Trees · Grass"); lab.position.set(0,9.5,34); scene.add(lab);
 }
 // bark texture (crisp stripes + normal from height)
@@ -587,11 +711,96 @@ function makeTree(seed,x,z,scale){
   }
   scene.add(g); return g;
 }
+const TREE_SPOTS=[[28,21,1.15],[23.5,17,0.95],[33,18,1.0],[26,26.5,0.9],[31.5,25,1.05],
+  [20,22,0.85],[36,23,0.9],[-24,16,1.0],[-28,22,1.1],[-32,15,0.95],[-26,29,0.9],
+  [-35,26,1.05],[-21,26,0.85],[12,30,1.0],[-12,32,0.95],[6,36,0.9]];
 { // trees on hill crest/sides (curvy) + bank (slanted) + a few flat
-  const spots=[[28,21,1.15],[23.5,17,0.95],[33,18,1.0],[26,26.5,0.9],[31.5,25,1.05],
-    [20,22,0.85],[36,23,0.9],[-24,16,1.0],[-28,22,1.1],[-32,15,0.95],[-26,29,0.9],
-    [-35,26,1.05],[-21,26,0.85],[12,30,1.0],[-12,32,0.95],[6,36,0.9]];
-  spots.forEach((s,i)=>makeTree(1000+i*37,s[0],s[1],s[2]));
+  TREE_SPOTS.forEach((s,i)=>makeTree(1000+i*37,s[0],s[1],s[2]));
+}
+
+// ---------- soil simulation (drives grass colour / height / density) ----------
+// Grid over the grass field. Each cell: moisture, richness (soil quality),
+// health (1 = lush, 0 = trampled/bare), shade (tree canopy).
+//  - init: moist in low ground, dry on hill crest + near path, rich in
+//    patches, shaded under trees
+//  - tick: moisture + health diffuse to neighbours (what grass is next
+//    to matters), health recovers where moist/rich, dries where not
+//  - interaction: walking + shooting trample health down locally, and
+//    diffusion spreads the damage/recovery through neighbouring cells
+const SOIL={w:88,h:56,x0:-52,z0:-8,dx:104/88,dz:54/56};
+SOIL.moist=new Float32Array(SOIL.w*SOIL.h);
+SOIL.rich=new Float32Array(SOIL.w*SOIL.h);
+SOIL.health=new Float32Array(SOIL.w*SOIL.h);
+SOIL.shade=new Float32Array(SOIL.w*SOIL.h);
+{
+  const nf=fbmFactory(777), nf2=fbmFactory(778);
+  for(let j=0;j<SOIL.h;j++) for(let i=0;i<SOIL.w;i++){
+    const x=SOIL.x0+(i+0.5)*SOIL.dx, z=SOIL.z0+(j+0.5)*SOIL.dz, k=j*SOIL.w+i;
+    const hgt=heightAt(x,z);
+    let shade=0;
+    for(const [tx,tz,ts] of TREE_SPOTS){
+      const d2=(x-tx)*(x-tx)+(z-tz)*(z-tz);
+      shade=Math.max(shade,Math.exp(-d2/(7*ts*ts)));
+    }
+    SOIL.shade[k]=shade;
+    SOIL.moist[k]=clamp01(0.72-hgt*0.11+(nf(x*0.02+0.5,z*0.02+0.5)-0.5)*0.55
+      +shade*0.18-(Math.abs(x)<5&&z<18?0.30:0));       // dry near path
+    SOIL.rich[k]=clamp01(0.35+nf2(x*0.015+0.5,z*0.015+0.5)*0.8+shade*0.15);
+    SOIL.health[k]=clamp01(0.55+SOIL.moist[k]*0.4+SOIL.rich[k]*0.25-shade*0.18);
+  }
+}
+function soilAt(x,z){
+  const i=Math.max(0,Math.min(SOIL.w-1,Math.floor((x-SOIL.x0)/SOIL.dx)));
+  const j=Math.max(0,Math.min(SOIL.h-1,Math.floor((z-SOIL.z0)/SOIL.dz)));
+  const k=j*SOIL.w+i;
+  return {moist:SOIL.moist[k],rich:SOIL.rich[k],health:SOIL.health[k],shade:SOIL.shade[k]};
+}
+function soilTrample(x,z,radius,amount){
+  const ci=(x-SOIL.x0)/SOIL.dx, cj=(z-SOIL.z0)/SOIL.dz;
+  const ri=Math.ceil(radius/SOIL.dx), rj=Math.ceil(radius/SOIL.dz);
+  for(let j=Math.max(0,cj-rj|0);j<Math.min(SOIL.h,cj+rj+1);j++)
+    for(let i=Math.max(0,ci-ri|0);i<Math.min(SOIL.w,ci+ri+1);i++){
+      const wx=SOIL.x0+(i+0.5)*SOIL.dx, wz=SOIL.z0+(j+0.5)*SOIL.dz;
+      const d=Math.hypot(wx-x,wz-z);
+      if(d>radius) continue;
+      const k=j*SOIL.w+i, fall=1-d/radius;
+      SOIL.health[k]=clamp01(SOIL.health[k]-amount*fall);
+      SOIL.moist[k]=clamp01(SOIL.moist[k]-amount*0.35*fall); // kicked-up dust dries it
+    }
+}
+const _soilTmp=new Float32Array(SOIL.w*SOIL.h);
+function soilTick(){
+  const {w,h,moist,rich,health,shade}=SOIL;
+  // diffuse moisture to neighbours
+  _soilTmp.set(moist);
+  for(let j=1;j<h-1;j++) for(let i=1;i<w-1;i++){
+    const k=j*w+i;
+    const avg=(moist[k-1]+moist[k+1]+moist[k-w]+moist[k+w])*0.25;
+    _soilTmp[k]=clamp01(moist[k]+(avg-moist[k])*0.18
+      +(0.55-moist[k])*0.012);                            // slow return to normal
+  }
+  moist.set(_soilTmp);
+  // health: recovers where moist+rich, declines where dry; spreads
+  _soilTmp.set(health);
+  for(let j=1;j<h-1;j++) for(let i=1;i<w-1;i++){
+    const k=j*w+i;
+    const target=clamp01(0.30+moist[k]*0.55+rich[k]*0.35-shade[k]*0.22);
+    const avg=(health[k-1]+health[k+1]+health[k-w]+health[k+w])*0.25;
+    _soilTmp[k]=clamp01(health[k]+(target-health[k])*0.03+(avg-health[k])*0.10);
+  }
+  health.set(_soilTmp);
+}
+// soil -> blade colour: the heart of the anti-plastic fix
+function soilBladeColor(s,r, out){
+  // lush moist rich = deep green; dry = straw; trampled = brown;
+  // shade = darker blue-green; per-blade jitter on top
+  let c=mixc([0.36,0.42,0.16],[0.13,0.42,0.14],s.moist);          // straw->green
+  c=mixc(c,[0.08,0.34,0.12],s.rich*0.45);
+  c=mixc(c,[0.42,0.32,0.18],(1-s.health)*0.75);                    // trampled brown
+  c=mixc(c,[0.10,0.28,0.20],s.shade*0.45);                         // canopy shade
+  const j=0.82+r()*0.36;
+  out.setRGB(Math.min(1,c[0]*j*1.5),Math.min(1,c[1]*j*1.5),Math.min(1,c[2]*j*1.5));
+  return out;
 }
 
 // ---------- procedural grass blades (no two alike, no depth texture) ----------
@@ -600,14 +809,22 @@ const grassUniforms={uTime:{value:0},uSunDir:labUniforms.uSunDir};
   // one tapered, bent blade; per-instance scale/lean/rotation/colour
   // makes every blade different. Flat texture only (vertex gradient),
   // deliberately NO normal/displacement map for phone performance.
+  // crossed pair of tapered quads (X from above) — a single flat quad
+  // vanishes edge-on and reads flat/plastic; the cross keeps volume
+  // from every angle for 2x a tiny vertex count. Still no depth texture.
   const SEG=3, pos=[],col=[],uvA=[],idx=[];
-  for(let i=0;i<=SEG;i++){
-    const t=i/SEG, w=0.045*(1-t*0.92), bend=t*t*0.22;
-    pos.push(-w,t,bend, w,t,bend);
-    const c=mixc([0.10,0.30,0.08],[0.55,0.85,0.30],t);
-    col.push(c[0],c[1],c[2], c[0],c[1],c[2]);
-    uvA.push(0,t,1,t);
-    if(i<SEG){ const b=i*2; idx.push(b,b+1,b+2, b+1,b+3,b+2); }
+  for(const rot of [0,Math.PI/2]){
+    const base=pos.length/3, cs=Math.cos(rot), sn=Math.sin(rot);
+    for(let i=0;i<=SEG;i++){
+      const t=i/SEG, w=0.05*(1-t*0.92), bend=t*t*0.22;
+      for(const sx of [-w,w]){
+        pos.push(sx*cs+bend*sn, t, -sx*sn+bend*cs);
+        const c=mixc([0.16,0.34,0.12],[0.62,0.82,0.36],t);
+        col.push(c[0],c[1],c[2]);
+        uvA.push(sx<0?0:1,t);
+      }
+      if(i<SEG){ const b=base+i*2; idx.push(b,b+1,b+2, b+1,b+3,b+2); }
+    }
   }
   const geo=new THREE.BufferGeometry();
   geo.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
@@ -615,8 +832,8 @@ const grassUniforms={uTime:{value:0},uSunDir:labUniforms.uSunDir};
   geo.setAttribute("uv",new THREE.Float32BufferAttribute(uvA,2));
   geo.setIndex(idx); geo.computeVertexNormals();
   const mat=new THREE.MeshPhysicalMaterial({vertexColors:true,side:THREE.DoubleSide,
-    roughness:0.82,metalness:0,sheen:0.7,sheenColor:new THREE.Color(0xaee880),
-    sheenRoughness:0.5,emissive:new THREE.Color(0x1a3a10),emissiveIntensity:0.35});
+    roughness:0.94,metalness:0,sheen:0.25,sheenColor:new THREE.Color(0xaee880),
+    sheenRoughness:0.7,emissive:new THREE.Color(0x10260c),emissiveIntensity:0.18});
   mat.onBeforeCompile=sh=>{
     sh.uniforms.uTime=grassUniforms.uTime;
     sh.uniforms.uSunDir=grassUniforms.uSunDir;
@@ -639,7 +856,7 @@ const grassUniforms={uTime:{value:0},uSunDir:labUniforms.uSunDir};
       sh.fragmentShader.replace("#include <opaque_fragment>",
       `{ vec3 vd=normalize(cameraPosition-vGrassWP);
          float back=pow(max(dot(vd,-normalize(uSunDir)),0.0),3.0);
-         outgoingLight+=vec3(0.32,0.75,0.18)*back*vGrassT*0.8; }
+         outgoingLight+=vec3(0.28,0.62,0.15)*back*vGrassT*0.5; }
        #include <opaque_fragment>`);
   };
   const COUNT=9000;
@@ -647,20 +864,27 @@ const grassUniforms={uTime:{value:0},uSunDir:labUniforms.uSunDir};
   const r=rng(4242), m4=new THREE.Matrix4(), q=new THREE.Quaternion(),
         e=new THREE.Euler(), v=new THREE.Vector3(), sc=new THREE.Vector3(),
         colr=new THREE.Color();
+  // per-blade records so the soil sim can recolour/resize them live
+  const blades=[]; // {x,z,y,rot,leanX,leanZ,w,h,jitter}
   let placed=0, guard=0;
-  while(placed<COUNT && guard++<COUNT*8){
+  while(placed<COUNT && guard++<COUNT*10){
     const x=(r()-0.5)*104, z=-2+r()*46;
     if(Math.abs(x)<4.2 && z<18) continue;                    // keep path clear
-    const density=0.35+0.65*Math.exp(-(((x-28)**2)+((z-21)**2))/420);
+    const soil=soilAt(x,z);
+    // density follows the soil: lush moist ground is thick, dry/bare thin
+    const density=0.12+0.88*soil.health*(0.35+0.65*soil.moist);
     if(r()>density) continue;
     const y=heightAt(x,z)-0.02;
-    e.set((r()-0.5)*0.55,r()*6.2832,(r()-0.5)*0.55); q.setFromEuler(e);
+    const b={x,z,y,rot:r()*6.2832,leanX:(r()-0.5)*0.55,leanZ:(r()-0.5)*0.55,
+             w:0.8+r()*0.9,h:0.4+r()*0.9,jitter:r()};
+    blades.push(b);
+    e.set(b.leanX,b.rot,b.leanZ); q.setFromEuler(e);
     v.set(x,y,z);
-    sc.set(0.8+r()*0.9,0.45+r()*0.85,1);                     // unique size
+    // height from soil: tall where moist/rich/healthy, stunted where dry
+    const hScale=b.h*(0.45+0.75*soil.health*(0.5+0.5*soil.moist));
+    sc.set(b.w,hScale,b.w);
     m4.compose(v,q,sc); inst.setMatrixAt(placed,m4);
-    // per-blade light: hue/lightness variation, some sun-bleached
-    colr.setHSL(0.24+r()*0.09,0.55+r()*0.3,0.32+r()*0.34);
-    if(r()<0.06) colr.setHSL(0.13,0.55,0.5);
+    soilBladeColor(soil,()=>b.jitter,colr);
     inst.setColorAt(placed,colr);
     placed++;
   }
@@ -668,13 +892,277 @@ const grassUniforms={uTime:{value:0},uSunDir:labUniforms.uSunDir};
   if(inst.instanceColor) inst.instanceColor.needsUpdate=true;
   inst.receiveShadow=true;
   scene.add(inst);
+  // live refresh from soil sim, a rotating slice per tick (cheap)
+  let refreshCursor=0;
+  window.__refreshGrass=function(slice){
+    const n=Math.min(slice||1800,blades.length);
+    for(let s=0;s<n;s++){
+      const i=(refreshCursor+s)%blades.length, b=blades[i];
+      const soil=soilAt(b.x,b.z);
+      soilBladeColor(soil,()=>b.jitter,colr);
+      inst.setColorAt(i,colr);
+      e.set(b.leanX+(1-soil.health)*0.5,b.rot,b.leanZ); q.setFromEuler(e);
+      v.set(b.x,b.y,b.z);
+      const hScale=b.h*(0.45+0.75*soil.health*(0.5+0.5*soil.moist));
+      sc.set(b.w,hScale,b.w);
+      m4.compose(v,q,sc); inst.setMatrixAt(i,m4);
+    }
+    refreshCursor=(refreshCursor+n)%Math.max(1,blades.length);
+    inst.instanceMatrix.needsUpdate=true;
+    if(inst.instanceColor) inst.instanceColor.needsUpdate=true;
+  };
+}
+
+// ---------- dynamic particles (snow/sand bursts, splashes, chips) ----------
+// One pooled THREE.Points system, CPU simulated: gravity, drag, ground
+// bounce/settle, fade. Shooting snow or sand explodes it everywhere;
+// mud/water splash, rock chips, grass clippings.
+const PMAX=2600;
+const pGeo=new THREE.BufferGeometry();
+const pPos=new Float32Array(PMAX*3), pCol=new Float32Array(PMAX*3),
+      pSize=new Float32Array(PMAX), pAlpha=new Float32Array(PMAX);
+pGeo.setAttribute("position",new THREE.BufferAttribute(pPos,3));
+pGeo.setAttribute("color",new THREE.BufferAttribute(pCol,3));
+pGeo.setAttribute("aSize",new THREE.BufferAttribute(pSize,1));
+pGeo.setAttribute("aAlpha",new THREE.BufferAttribute(pAlpha,1));
+const pMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,
+  vertexColors:true,
+  vertexShader:`attribute float aSize; attribute float aAlpha;
+    varying vec3 vC; varying float vA;
+    void main(){ vC=color; vA=aAlpha;
+      vec4 mv=modelViewMatrix*vec4(position,1.0);
+      gl_PointSize=aSize*240.0/max(1.0,-mv.z);
+      gl_Position=projectionMatrix*mv; }`,
+  fragmentShader:`varying vec3 vC; varying float vA;
+    void main(){ vec2 d=gl_PointCoord-0.5;
+      float a=smoothstep(0.5,0.12,length(d))*vA;
+      if(a<0.01) discard;
+      gl_FragColor=vec4(vC,a); }`});
+const points=new THREE.Points(pGeo,pMat);
+points.frustumCulled=false; scene.add(points);
+const particles=[]; // {x,y,z,vx,vy,vz,life,maxLife,grav,drag,bounce,groundY,size}
+let pCursor=0;
+const _pc=new THREE.Color();
+function burst(pos,normal,palette,count,speed,spread,opts={}){
+  const r=Math.random;
+  for(let n=0;n<count;n++){
+    const i=pCursor; pCursor=(pCursor+1)%PMAX;
+    // direction: mostly along surface normal, cone spread, some radial
+    const th=r()*6.2832, ph=Math.acos(1-r()*spread);
+    const dx=Math.sin(ph)*Math.cos(th), dy=Math.cos(ph), dz=Math.sin(ph)*Math.sin(th);
+    // build basis around normal
+    const up=Math.abs(normal.y)<0.9?{x:0,y:1,z:0}:{x:1,y:0,z:0};
+    let tx=up.y*normal.z-up.z*normal.y, ty=up.z*normal.x-up.x*normal.z,
+        tz=up.x*normal.y-up.y*normal.x;
+    const tl=Math.hypot(tx,ty,tz)||1; tx/=tl; ty/=tl; tz/=tl;
+    const bx=normal.y*tz-normal.z*ty, by=normal.z*tx-normal.x*tz,
+          bz=normal.x*ty-normal.y*tx;
+    const sp=speed*(0.35+r()*0.95);
+    const vx=(normal.x*dy+tx*dx+bx*dz)*sp,
+          vy=(normal.y*dy+ty*dx+by*dz)*sp+(opts.up||0),
+          vz=(normal.z*dy+tz*dx+bz*dz)*sp;
+    particles[i]={x:pos.x,y:pos.y,z:pos.z,vx,vy,vz,
+      life:0,maxLife:(opts.life||1.1)*(0.55+r()*0.8),
+      grav:opts.grav!==undefined?opts.grav:9.8,
+      drag:opts.drag!==undefined?opts.drag:0.6,
+      bounce:opts.bounce!==undefined?opts.bounce:0.25,
+      groundY:opts.groundY!==undefined?opts.groundY:pos.y-0.05,
+      size:(opts.size||0.09)*(0.6+r()*0.9)};
+    _pc.set(palette[(r()*palette.length)|0]);
+    const j=0.85+r()*0.3;
+    pCol[i*3]=Math.min(1,_pc.r*j); pCol[i*3+1]=Math.min(1,_pc.g*j);
+    pCol[i*3+2]=Math.min(1,_pc.b*j);
+    pPos[i*3]=pos.x; pPos[i*3+1]=pos.y; pPos[i*3+2]=pos.z;
+    pSize[i]=particles[i].size; pAlpha[i]=1;
+  }
+  pGeo.attributes.color.needsUpdate=true;
+}
+function stepParticles(dt){
+  let any=false;
+  for(let i=0;i<PMAX;i++){
+    const p=particles[i]; if(!p) continue;
+    any=true; p.life+=dt;
+    if(p.life>=p.maxLife){ particles[i]=null; pAlpha[i]=0; pPos[i*3+1]=-100; continue; }
+    p.vy-=p.grav*dt;
+    const dr=Math.max(0,1-p.drag*dt);
+    p.vx*=dr; p.vy*=Math.max(0,1-p.drag*0.35*dt); p.vz*=dr;
+    p.x+=p.vx*dt; p.y+=p.vy*dt; p.z+=p.vz*dt;
+    if(p.y<p.groundY){ // hit ground: bounce small or settle
+      p.y=p.groundY;
+      if(Math.abs(p.vy)>0.9){ p.vy=-p.vy*p.bounce; p.vx*=0.7; p.vz*=0.7; }
+      else { p.vy=0; p.vx*=0.82; p.vz*=0.82; }
+    }
+    pPos[i*3]=p.x; pPos[i*3+1]=p.y; pPos[i*3+2]=p.z;
+    const t=p.life/p.maxLife;
+    pAlpha[i]=t<0.7?1:1-(t-0.7)/0.3;
+  }
+  if(any){ pGeo.attributes.position.needsUpdate=true;
+           pGeo.attributes.aAlpha.needsUpdate=true;
+           pGeo.attributes.aSize.needsUpdate=true; }
+}
+
+// ---------- impact decals (rock cracks, scorch/trample, wet, ripple) ----------
+function crackTexture(){
+  const c=document.createElement("canvas"); c.width=c.height=256;
+  const x=c.getContext("2d"), r=rng(31337);
+  x.clearRect(0,0,256,256);
+  // radial jagged cracks from centre + concentric fracture arcs
+  for(let i=0;i<11;i++){
+    let a=i/11*6.2832+(r()-0.5)*0.5, px=128, py=128;
+    x.strokeStyle="rgba(24,22,22,0.92)"; x.lineWidth=2.6;
+    x.beginPath(); x.moveTo(px,py);
+    const segs=5+(r()*4|0);
+    for(let s=0;s<segs;s++){
+      const len=14+r()*22; a+=(r()-0.5)*0.55;
+      px+=Math.cos(a)*len; py+=Math.sin(a)*len;
+      x.lineTo(px,py); x.lineWidth=Math.max(0.7,2.6-s*0.45);
+    }
+    x.stroke();
+    // branch crack
+    if(r()<0.7){ x.lineWidth=1.1; x.beginPath(); x.moveTo(px,py);
+      x.lineTo(px+(r()-0.5)*56,py+(r()-0.5)*56); x.stroke(); }
+  }
+  for(const rad of [26,48,76]){
+    x.strokeStyle="rgba(30,28,28,0.55)"; x.lineWidth=1.4;
+    x.beginPath();
+    for(let a=0;a<=6.2832;a+=0.35){
+      const rr=rad+(r()-0.5)*12;
+      const px=128+Math.cos(a)*rr, py=128+Math.sin(a)*rr;
+      a===0?x.moveTo(px,py):x.lineTo(px,py);
+    }
+    x.stroke();
+  }
+  const g=x.createRadialGradient(128,128,2,128,128,44);
+  g.addColorStop(0,"rgba(18,16,16,0.85)"); g.addColorStop(1,"rgba(18,16,16,0)");
+  x.fillStyle=g; x.beginPath(); x.arc(128,128,44,0,6.2832); x.fill();
+  const t=new THREE.CanvasTexture(c); t.anisotropy=maxAniso; return t;
+}
+function blobTexture(inner,outer){
+  const c=document.createElement("canvas"); c.width=c.height=128;
+  const x=c.getContext("2d");
+  const g=x.createRadialGradient(64,64,4,64,64,62);
+  g.addColorStop(0,inner); g.addColorStop(0.65,outer); g.addColorStop(1,"rgba(0,0,0,0)");
+  x.fillStyle=g; x.fillRect(0,0,128,128);
+  return new THREE.CanvasTexture(c);
+}
+const DECAL_TEX={
+  crack:crackTexture(),
+  trample:blobTexture("rgba(84,62,34,0.85)","rgba(96,78,40,0.45)"),
+  wet:blobTexture("rgba(26,20,16,0.80)","rgba(40,32,24,0.40)"),
+  crater:blobTexture("rgba(70,58,44,0.55)","rgba(90,76,58,0.30)"),
+  snowCrater:blobTexture("rgba(168,192,224,0.65)","rgba(200,218,240,0.35)"),
+};
+const decals=[]; // {mesh,age,ttl}
+const _dq=new THREE.Quaternion(), _dz=new THREE.Vector3(0,0,1);
+function addDecal(tex,pos,normal,size,ttl,opacity){
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(size,size),
+    new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity,
+      depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2}));
+  m.position.copy(pos).addScaledVector(normal,0.025);
+  _dq.setFromUnitVectors(_dz,normal); m.quaternion.copy(_dq);
+  m.rotateZ(Math.random()*6.2832);
+  m.renderOrder=3; scene.add(m);
+  decals.push({mesh:m,age:0,ttl,baseOpacity:opacity});
+  if(decals.length>90){ const old=decals.shift();
+    scene.remove(old.mesh); old.mesh.geometry.dispose(); old.mesh.material.dispose(); }
+}
+const ripples=[]; // water rings {mesh,age}
+function addRipple(pos,normal){
+  const m=new THREE.Mesh(new THREE.RingGeometry(0.32,0.42,40),
+    new THREE.MeshBasicMaterial({color:0xdff4ff,transparent:true,opacity:0.85,
+      depthWrite:false,side:THREE.DoubleSide}));
+  m.position.copy(pos).addScaledVector(normal,0.03);
+  _dq.setFromUnitVectors(_dz,normal); m.quaternion.copy(_dq);
+  m.renderOrder=3; scene.add(m); ripples.push({mesh:m,age:0});
+}
+function stepDecals(dt){
+  for(let i=decals.length-1;i>=0;i--){
+    const d=decals[i]; d.age+=dt;
+    if(d.age>d.ttl){ scene.remove(d.mesh);
+      d.mesh.geometry.dispose(); d.mesh.material.dispose();
+      decals.splice(i,1); continue; }
+    const fade=d.ttl-d.age<2?(d.ttl-d.age)/2:1;
+    d.mesh.material.opacity=d.baseOpacity*fade;
+  }
+  for(let i=ripples.length-1;i>=0;i--){
+    const r=ripples[i]; r.age+=dt;
+    const s=1+r.age*5.5; r.mesh.scale.set(s,s,s);
+    r.mesh.material.opacity=Math.max(0,0.85-r.age*0.85);
+    if(r.age>1.1){ scene.remove(r.mesh);
+      r.mesh.geometry.dispose(); r.mesh.material.dispose();
+      ripples.splice(i,1); }
+  }
+}
+
+// ---------- shooting ----------
+const raycaster=new THREE.Raycaster();
+raycaster.far=160;
+let tracer=null, tracerAge=1;
+function showTracer(from,to){
+  if(tracer){ scene.remove(tracer); tracer.geometry.dispose(); }
+  const g=new THREE.BufferGeometry().setFromPoints([from,to]);
+  tracer=new THREE.Line(g,new THREE.LineBasicMaterial({
+    color:0xffe9a8,transparent:true,opacity:0.9}));
+  scene.add(tracer); tracerAge=0;
+}
+const IMPACT={
+  snow:{pal:[0xffffff,0xeaf4ff,0xd6e6f8,0xc4d8f0],count:190,speed:4.6,spread:1.5,
+    opts:{life:1.5,grav:6.5,drag:1.1,bounce:0.12,size:0.11,up:1.6}},
+  sand:{pal:[0xe8cc96,0xd4ae72,0xf4e2b8,0xb89058],count:210,speed:5.2,spread:1.4,
+    opts:{life:1.25,grav:9.8,drag:0.5,bounce:0.3,size:0.085,up:1.9}},
+  mud:{pal:[0x5a4230,0x3c2c20,0x70543a],count:130,speed:4.2,spread:1.2,
+    opts:{life:1.0,grav:9.8,drag:0.4,bounce:0.08,size:0.10,up:1.4}},
+  water:{pal:[0xbfeaff,0x7fd0e8,0xffffff,0x4aa8cc],count:150,speed:4.8,spread:1.1,
+    opts:{life:0.95,grav:9.8,drag:0.55,bounce:0.05,size:0.09,up:2.2}},
+  rock:{pal:[0xb8b4ae,0x8c8884,0x6c6868,0xd8d4cc],count:90,speed:5.6,spread:1.3,
+    opts:{life:1.1,grav:9.8,drag:0.35,bounce:0.45,size:0.07,up:1.2}},
+  grass:{pal:[0x5a9a3a,0x7ab84a,0x9a8a4a,0x6a5232],count:120,speed:4.4,spread:1.4,
+    opts:{life:1.2,grav:8.5,drag:0.9,bounce:0.15,size:0.09,up:1.7}},
+};
+function shoot(ndcX=0,ndcY=0){
+  raycaster.setFromCamera({x:ndcX,y:ndcY},camera);
+  const hits=raycaster.intersectObjects(shootables,false);
+  const from=camera.position.clone();
+  from.y-=0.14; from.x+=Math.cos(player.yaw)*0.22; from.z-=Math.sin(player.yaw)*0.22;
+  if(!hits.length){
+    showTracer(from,raycaster.ray.at(60,new THREE.Vector3()));
+    return;
+  }
+  const hit=hits[0], key=hit.object.userData.matKey||"rock";
+  const normal=hit.face?hit.face.normal.clone()
+    .transformDirection(hit.object.matrixWorld):new THREE.Vector3(0,1,0);
+  showTracer(from,hit.point);
+  const cfg=IMPACT[key]||IMPACT.rock;
+  const groundY=Math.max(0,heightAt(hit.point.x,hit.point.z));
+  burst(hit.point,normal,cfg.pal,cfg.count,cfg.speed,cfg.spread,
+    Object.assign({},cfg.opts,{groundY:Math.min(groundY,hit.point.y)}));
+  if(key==="rock"){
+    // cracks appear where shot — bigger each hit near same spot reads
+    // as accumulating damage
+    addDecal(DECAL_TEX.crack,hit.point,normal,1.5+Math.random()*0.9,26,0.96);
+  }else if(key==="snow"){
+    addDecal(DECAL_TEX.snowCrater,hit.point,normal,1.7,14,0.9);
+  }else if(key==="sand"){
+    addDecal(DECAL_TEX.crater,hit.point,normal,1.6,14,0.85);
+  }else if(key==="mud"){
+    addDecal(DECAL_TEX.wet,hit.point,normal,1.8,16,0.9);
+  }else if(key==="water"){
+    addRipple(hit.point,normal);
+    setTimeout(()=>addRipple(hit.point,normal),140);
+  }else if(key==="grass"){
+    addDecal(DECAL_TEX.trample,hit.point,normal,2.0,18,0.85);
+    soilTrample(hit.point.x,hit.point.z,2.6,0.55);   // sim: damage spreads
+    if(window.__refreshGrass) window.__refreshGrass(3600);
+  }
+  if(navigator.vibrate) navigator.vibrate(12);
 }
 
 // ---------- player controls: touch joystick + drag look, WASD, pad ----------
 const player={pos:new THREE.Vector3(0,1.7,16),yaw:0,pitch:-0.04,vel:new THREE.Vector3()};
 const keysDown={};
 addEventListener("keydown",e=>{ keysDown[e.code]=true;
-  if(e.code==="KeyY") togglePanel(); });
+  if(e.code==="KeyY") togglePanel();
+  if((e.code==="Space"||e.code==="KeyF")&&!e.repeat){ e.preventDefault(); shoot(); } });
 addEventListener("keyup",e=>{ keysDown[e.code]=false; });
 let joyVec={x:0,y:0};
 {
@@ -694,18 +1182,27 @@ let joyVec={x:0,y:0};
     nub.style.transform="translate(-50%,-50%)";} };
   joy.addEventListener("pointerup",end); joy.addEventListener("pointercancel",end);
 }
-{ // drag look anywhere on canvas (right side typical), mouse too
-  let id=null,lx=0,ly=0;
-  canvas.addEventListener("pointerdown",e=>{id=e.pointerId;lx=e.clientX;ly=e.clientY;
-    canvas.setPointerCapture(id);});
+{ // drag look anywhere on canvas; a quick tap (no drag) shoots there
+  let id=null,lx=0,ly=0,sx=0,sy=0,st=0;
+  canvas.addEventListener("pointerdown",e=>{id=e.pointerId;lx=sx=e.clientX;ly=sy=e.clientY;
+    st=performance.now(); canvas.setPointerCapture(id);});
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==id) return;
     player.yaw-=(e.clientX-lx)*0.0042;
     player.pitch=Math.max(-1.25,Math.min(1.25,player.pitch-(e.clientY-ly)*0.0042));
     lx=e.clientX; ly=e.clientY;
   });
-  const end=e=>{if(e.pointerId===id)id=null;};
-  canvas.addEventListener("pointerup",end); canvas.addEventListener("pointercancel",end);
+  const end=e=>{
+    if(e.pointerId!==id) return; id=null;
+    if(performance.now()-st<260&&Math.hypot(e.clientX-sx,e.clientY-sy)<9){
+      shoot((e.clientX/innerWidth)*2-1,-(e.clientY/innerHeight)*2+1);
+    }
+  };
+  canvas.addEventListener("pointerup",end);
+  canvas.addEventListener("pointercancel",e=>{if(e.pointerId===id)id=null;});
+  const fireBtn=document.getElementById("fireBtn");
+  if(fireBtn) fireBtn.addEventListener("pointerdown",e=>{
+    e.preventDefault(); shoot(); });
 }
 function padState(){
   const n=window.__nativePadState;
@@ -715,7 +1212,7 @@ function padState(){
     buttons:g.buttons.map(b=>({pressed:b.pressed,value:b.value}))}; }
   return null;
 }
-let padYPrev=false;
+let padYPrev=false, padFirePrev=false, trampleAcc=0;
 function stepPlayer(dt){
   let mx=joyVec.x, mz=joyVec.y;
   if(keysDown.KeyW||keysDown.ArrowUp) mz-=1;
@@ -731,6 +1228,10 @@ function stepPlayer(dt){
     const yBtn=!!(pad.buttons[3]&&pad.buttons[3].pressed);
     if(yBtn&&!padYPrev) togglePanel();
     padYPrev=yBtn;
+    const fire=!!((pad.buttons[7]&&pad.buttons[7].pressed)||
+                  (pad.buttons[5]&&pad.buttons[5].pressed));
+    if(fire&&!padFirePrev) shoot();
+    padFirePrev=fire;
   }
   const len=Math.hypot(mx,mz); if(len>1){mx/=len;mz/=len;}
   const speed=(keysDown.ShiftLeft||keysDown.ShiftRight)?10.5:5.2;
@@ -740,6 +1241,13 @@ function stepPlayer(dt){
   player.pos.z+=(-mx*sin + mz*cos)*speed*dt;
   player.pos.x=Math.max(-52,Math.min(52,player.pos.x));
   player.pos.z=Math.max(-40,Math.min(46,player.pos.z));
+  // walking tramples the soil sim underfoot (grass browns along your path,
+  // then recovers over time through diffusion + regrowth)
+  trampleAcc+=dt;
+  if(len>0.25&&player.pos.z>-4&&trampleAcc>0.22){
+    trampleAcc=0;
+    soilTrample(player.pos.x,player.pos.z,1.15,0.10);
+  }
   const groundY=Math.max(0,heightAt(player.pos.x,player.pos.z));
   const targetY=groundY+1.7;
   player.pos.y+=(targetY-player.pos.y)*Math.min(1,dt*9);
@@ -828,19 +1336,27 @@ function resize(){
   camera.aspect=w/h; camera.updateProjectionMatrix();
 }
 addEventListener("resize",resize); resize();
-let last=performance.now(), elapsed=0;
+let last=performance.now(), elapsed=0, soilAcc=0;
 function frame(now){
   requestAnimationFrame(frame);
 { const l=document.getElementById("loading"); if(l) l.remove(); }
   const dt=Math.min(0.05,(now-last)/1000); last=now; elapsed+=dt;
   grassUniforms.uTime.value=elapsed; labUniforms.uTime.value=elapsed;
-  // water flows: scroll albedo + normal at different rates
+  // water waves live in the shader (swell+chop+foam maps); only a slow
+  // albedo drift here — fewer texture matrix updates per frame
   const w=MATS.water;
-  w.map.offset.set((elapsed*0.014)%1,(elapsed*0.009)%1);
-  w.normal.offset.set((-elapsed*0.011)%1,(elapsed*0.017)%1);
-  w.rough.offset.set((elapsed*0.008)%1,(-elapsed*0.006)%1);
-  w.disp.offset.set((-elapsed*0.005)%1,(elapsed*0.007)%1);
+  w.map.offset.set((elapsed*0.006)%1,(elapsed*0.004)%1);
   stepPlayer(dt);
+  stepParticles(dt);
+  stepDecals(dt);
+  if(tracer&&tracerAge<1){ tracerAge+=dt*7;
+    tracer.material.opacity=Math.max(0,0.9*(1-tracerAge));
+    if(tracerAge>=1){ scene.remove(tracer); tracer.geometry.dispose();
+      tracer.material.dispose(); tracer=null; } }
+  // soil simulation tick ~2x/sec + rotating grass refresh slice
+  soilAcc+=dt;
+  if(soilAcc>0.5){ soilAcc=0; soilTick();
+    if(window.__refreshGrass) window.__refreshGrass(1800); }
   renderer.render(scene,camera);
 }
 requestAnimationFrame(frame);

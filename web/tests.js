@@ -22,7 +22,20 @@ ok(!/grass[\s\S]{0,200}normalMap/.test(src.split("procedural grass blades")[1].s
    "grass blades: no normal/depth texture");
 ok((src.match(/add\(scaleUV/g) || []).length >= 6, "floor/wall/curved/slanted per bay");
 const html = fs.readFileSync(__dirname + "/index.html", "utf8");
-ok(html.includes("Texture Lab v2.0") && html.includes('id="tune"'), "UI present");
+ok(html.includes("Texture Lab v2.1") && html.includes('id="tune"'), "UI present");
+ok(html.includes('id="fireBtn"') && html.includes('id="cross"'), "shoot UI present");
+// v2.1 features
+for (const needle of ["makeWaveMaps","uWaveSwell","uWaveChop","uWaveFoam",
+  "waveHeightField","soilTick","soilTrample","soilBladeColor","soilAt",
+  "__refreshGrass","burst(","stepParticles","addDecal","crackTexture",
+  "addRipple","function shoot","shootables","IMPACT","m.transmission=0"])
+  ok(src.includes(needle), "v2.1 has " + needle);
+ok(!src.includes("m.transmission=(key"), "no transmission pass (water lag fix)");
+ok(!src.includes("cracks\n    ctx.strokeStyle=\"rgba(38,36,38"), "rock base texture: no baked cracks");
+ok(src.includes("NO baked cracks"), "rock cracks only on impact");
+ok(src.includes("crossed pair"), "grass blades crossed, not flat");
+ok(src.includes("soil.health"), "grass density/height from soil sim");
+ok((src.match(/soilTrample\(/g)||[]).length>=3, "trample from shots + walking");
 ok(MAT_DEFS.snow.glint > MAT_DEFS.mud.glint, "snow glints, mud does not");
 ok(MAT_DEFS.mud.wet > MAT_DEFS.sand.wet, "mud wettest ground");
 ok(PARAMS.some(p=>p[0]==="wet") && PARAMS.some(p=>p[0]==="glint"), "wet+glint sliders");

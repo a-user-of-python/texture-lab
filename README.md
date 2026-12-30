@@ -70,3 +70,36 @@ plus richer baked maps. No extra render passes.
   looking toward the sun, on both the ground texture and the instanced
   procedural blades.
   https://www.cryengine.com/docs/static/engines/cryengine-5/categories/23756816/pages/29449329
+
+## v2.1 — shootable materials, soil-sim grass, faster water
+
+Device feedback on v2.0, addressed:
+
+- **Dynamic particles:** pooled CPU particle system (2,600 particles,
+  gravity/drag/ground bounce/settle/fade). Shoot snow or sand and it
+  explodes everywhere; mud/water splash, rock chips, grass clippings.
+  Shoot with tap, FIRE button, Space/F, or gamepad RT/RB. Crosshair
+  added. Water also gets expanding ripple rings.
+- **Grass anti-plastic:** a soil simulation grid (moisture / richness /
+  health / tree shade) drives blade colour, height and density — moist
+  rich soil is deep green and tall, dry ground is straw and stunted,
+  shade is darker blue-green. Moisture and health diffuse to
+  neighbouring cells each tick, so what grass is next to matters.
+  Walking and shooting trample health down (brown patch, kicked dust
+  dries the soil), then it recovers through diffusion + regrowth.
+  Blades are crossed quads now (volume from every angle, still no
+  depth texture), ground texture gets soil-patch tinting in shader,
+  clearcoat/sheen cut so it stops reading as plastic.
+- **Rock:** cracks removed from the base texture (facet shading only).
+  Shooting rock spawns a radial crack decal at the exact impact point
+  plus stone chips; repeated hits accumulate visible damage.
+- **Water lag fix:** root cause was `transmission > 0`, which makes
+  Three.js re-render the whole opaque scene into a transmission target
+  every frame (snow had it too). Transmission is now 0 everywhere;
+  light-in is faked with opacity + Fresnel. Also pixel-ratio cap
+  2 -> 1.75, anisotropy cap 8, trimmed bay geometry segment counts.
+- **Water look:** three procedural tileable 512px maps determine the
+  waves together — swell normal (large, slow), chop normal (small,
+  fast, cross-current), foam mask (crest foam + sparkle) — sampled in
+  the shader at different scales/directions/speeds, plus vertex
+  undulation so the surface itself moves.
