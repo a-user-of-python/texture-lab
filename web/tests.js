@@ -14,11 +14,16 @@ ok(MAT_DEFS.water.lightIn > MAT_DEFS.mud.lightIn, "water lets light through");
 ok(MAT_DEFS.rock.depth >= MAT_DEFS.snow.depth, "rock deepest");
 for (const needle of ["normalCanvas","displacementMap","anisotropy","LinearMipmapLinearFilter",
   "transmission","clearcoat","sheen","heightAt(ox,oz)","InstancedMesh","setColorAt",
-  "localStorage","__nativePadState","roundRect","labelSprite"])
+  "localStorage","__nativePadState","roundRect","labelSprite","aoMap","aoCanvas",
+  "detailHeight","enhanceMaterial","gLabPuddle","labFbm","uGlint","uWet",
+  "nonPerturbedNormal","customProgramCacheKey","vGrassT"])
   ok(src.includes(needle), "has " + needle);
 ok(!/grass[\s\S]{0,200}normalMap/.test(src.split("procedural grass blades")[1].split("COUNT")[0]),
    "grass blades: no normal/depth texture");
 ok((src.match(/add\(scaleUV/g) || []).length >= 6, "floor/wall/curved/slanted per bay");
 const html = fs.readFileSync(__dirname + "/index.html", "utf8");
-ok(html.includes("Texture Lab v1.0") && html.includes('id="tune"'), "UI present");
+ok(html.includes("Texture Lab v2.0") && html.includes('id="tune"'), "UI present");
+ok(MAT_DEFS.snow.glint > MAT_DEFS.mud.glint, "snow glints, mud does not");
+ok(MAT_DEFS.mud.wet > MAT_DEFS.sand.wet, "mud wettest ground");
+ok(PARAMS.some(p=>p[0]==="wet") && PARAMS.some(p=>p[0]==="glint"), "wet+glint sliders");
 console.log(n + " tests passed");

@@ -1,5 +1,5 @@
 "use strict";
-/* Texture Lab v1.0 — walkable material test world for Sky Bounty textures.
+/* Texture Lab v2.0 — walkable material test world for Sky Bounty textures.
    Six materials, each on floor / wall / curved / slanted surfaces.
    Procedural 1024px albedo + height -> normal + roughness, anisotropy,
    mipmaps: crisp up close, no blur. Sliders tune depth / roughness /
@@ -7,18 +7,18 @@
 
 // ---------- material parameter defaults (also read by tests) ----------
 const MAT_DEFS = {
-  grass:{label:"Grass", depth:0.85, rough:0.92, reflect:0.18, lightIn:0.35, tile:1.0,
-    note:"Blades + dirt patches. Light-in = sheen/translucency glow."},
-  mud:{label:"Mud", depth:1.15, rough:0.55, reflect:0.55, lightIn:0.10, tile:1.0,
-    note:"Wet cracked mud, puddles. Reflect = wet clearcoat shine."},
-  water:{label:"Water", depth:0.70, rough:0.12, reflect:1.00, lightIn:0.65, tile:1.0,
-    note:"Animated waves. Light-in = transmission through water."},
-  sand:{label:"Sand", depth:0.80, rough:0.95, reflect:0.22, lightIn:0.25, tile:1.0,
-    note:"Grains + wind ripples. Sparkle glints in sun."},
-  rock:{label:"Rock", depth:1.50, rough:0.88, reflect:0.30, lightIn:0.05, tile:1.0,
-    note:"Strata + cracks. Deepest normal/displacement of the set."},
-  snow:{label:"Snow", depth:0.55, rough:0.62, reflect:0.45, lightIn:0.55, tile:1.0,
-    note:"Drifts + sparkle. Light-in = subsurface-style glow."},
+  grass:{label:"Grass", depth:0.85, rough:0.80, reflect:0.22, lightIn:0.55, tile:1.0, wet:0.25, glint:0.05,
+    note:"Delighted albedo + thatch/dirt, waxy blade roughness, backlit translucency (CryEngine vegetation)."},
+  mud:{label:"Mud", depth:1.15, rough:0.62, reflect:0.55, lightIn:0.08, tile:1.0, wet:0.85, glint:0.0,
+    note:"Three wet states: damp darkening (albedo squared), film, flat puddles roughness 0.06 (RDR2-style wetness)."},
+  water:{label:"Water", depth:0.70, rough:0.10, reflect:1.00, lightIn:0.70, tile:1.0, wet:1.0, glint:0.35,
+    note:"Dual-scrolling normals + Fresnel: mirror at grazing, see-through looking down. Foam on crests."},
+  sand:{label:"Sand", depth:0.80, rough:0.95, reflect:0.22, lightIn:0.25, tile:1.0, wet:0.15, glint:0.85,
+    note:"Macro ripples + micro grain glints: sparse near-zero-roughness specks catch low sun (Horizon sand)."},
+  rock:{label:"Rock", depth:1.50, rough:0.82, reflect:0.30, lightIn:0.05, tile:1.0, wet:0.20, glint:0.15,
+    note:"Macro strata / meso facets / micro grain, cavity AO + moss in hollows, slope-proof detail."},
+  snow:{label:"Snow", depth:0.55, rough:0.58, reflect:0.50, lightIn:0.65, tile:1.0, wet:0.10, glint:1.0,
+    note:"Blue subsurface shadow, hashed crystal glints twinkling with view+sun, soft drift normals (RDR2 snow)."},
 };
 const PARAMS = [
   ["depth","3D depth",0,2.5,0.01],
@@ -26,8 +26,10 @@ const PARAMS = [
   ["reflect","Reflect (light bounce)",0,1.5,0.01],
   ["lightIn","Light-in (through/glow)",0,1,0.01],
   ["tile","Tile size",0.35,2.5,0.01],
+  ["wet","Wetness",0,1,0.01],
+  ["glint","Glint / sparkle",0,1.5,0.01],
 ];
-const STORE_KEY = "textureLabV1";
+const STORE_KEY = "textureLabV2";
 function loadState(){
   let s = {mats:{}, sun:125, sunH:48, sel:"grass"};
   try{ const raw = localStorage.getItem(STORE_KEY);
@@ -93,7 +95,7 @@ function paintBase(fn){
     height[i]=out[3];
   }
   aCtx.putImageData(aImg,0,0); rCtx.putImageData(rImg,0,0);
-  return {alb,rgh,height,aCtx};
+  return {alb,rgh,height,aCtx,rCtx};
 }
 function speckle(ctx,seed,n,cols,rMin,rMax,alpha){
   const r=rng(seed);
@@ -114,7 +116,7 @@ const PAINTERS = {
       let c=mixc([38,92,34],[86,150,52],patch);
       c=mixc(c,[122,96,58],clamp01((0.34-patch)*2.4)*0.75);      // dirt patches
       c=mixc(c,[150,190,80],clamp01((fine-0.62)*2.2)*0.5);        // sunlit tips
-      return [c[0],c[1],c[2], 0.35+fine*0.65, 0.95];
+      return [c[0],c[1],c[2], 0.35+fine*0.65, lerp(0.68,0.96,clamp01((0.34-patch)*2.4))];
     });
     // thousands of individual blades, wrapped for tiling
     const r=rng(5), ctx=p.aCtx;
@@ -134,10 +136,10 @@ const PAINTERS = {
   mud(){
     const f=fbmFactory(21), f2=fbmFactory(31);
     const p=paintBase((u,v)=>{
-      const n=f(u,v), wet=clamp01((f2(u,v)-0.52)*3);
+      const n=f(u,v), wet=clamp01((f2(u*0.6%1,v*0.6%1)-0.50)*3.4);
       let c=mixc([96,70,46],[62,44,30],n);
       c=mixc(c,[38,30,24],wet*0.8);                                // wet puddle zones
-      return [c[0],c[1],c[2], 0.55+n*0.3-wet*0.35, lerp(0.85,0.18,wet)];
+      return [c[0],c[1],c[2], 0.55+n*0.3-wet*0.38, lerp(0.88,0.06,wet*wet)];
     });
     const r=rng(15), ctx=p.aCtx;                                   // cracks
     ctx.strokeStyle="rgba(30,20,14,0.85)";
@@ -155,7 +157,7 @@ const PAINTERS = {
     const p=paintBase((u,v)=>{
       const wave=Math.sin((u*6+v*2.2)*6.2832+f(u,v)*5)*0.5+0.5;
       const n=f(u*2%1,v*2%1);
-      let c=mixc([16,84,128],[34,150,180],wave*0.65+n*0.35);
+      let c=mixc([10,58,104],[38,162,186],wave*0.6+n*0.4); c=mixc(c,[86,196,196],clamp01((n-0.68)*2.6)*0.5);
       c=mixc(c,[120,220,230],clamp01((wave-0.86)*5)*0.55);         // crest light
       return [c[0],c[1],c[2], wave*0.8+n*0.2, 0.10];
     });
@@ -172,6 +174,7 @@ const PAINTERS = {
       return [c[0],c[1],c[2], ripple*0.75+n*0.25, 0.96];
     });
     speckle(p.aCtx,53,30000,["#f4e2b8","#c8a468","#ffffff","#a88450"],0.5,1.5,0.85);
+    speckle(p.rCtx,54,5200,["#050505","#181818"],0.5,1.3,0.95); // grain glints
     return p;
   },
   rock(){
@@ -182,6 +185,7 @@ const PAINTERS = {
       let c=mixc([96,94,98],[152,148,146],strata*0.5+n*0.5);
       c=mixc(c,[70,66,66],clamp01((0.36-n)*2.4)*0.7);
       c=mixc(c,[168,140,110],clamp01((strata-0.78)*3)*0.4);        // warm band
+      c=mixc(c,[74,96,52],clamp01((0.34-n)*2.6)*clamp01((f(u,v)-0.45)*2.4)*0.55); // moss in hollows
       return [c[0],c[1],c[2], 0.3+strata*0.4+n*0.45, 0.9];
     });
     const r=rng(71), ctx=p.aCtx;
@@ -204,6 +208,7 @@ const PAINTERS = {
       return [c[0],c[1],c[2], drift*0.8+n*0.2, 0.6];
     });
     speckle(p.aCtx,89,9000,["#ffffff","#eaf4ff"],0.5,1.6,0.95);    // sparkle
+    speckle(p.rCtx,90,7000,["#0a0a0a","#222222"],0.5,1.4,0.95); // crystal glints
     return p;
   },
 };
@@ -229,6 +234,29 @@ function heightCanvas(height){
   ctx.putImageData(img,0,0); return c;
 }
 
+// cavity AO from height: hollows darker (rock cracks, mud, grass thatch)
+function aoCanvas(height){
+  const c=canvasOf(), ctx=c.getContext("2d"), img=ctx.createImageData(S,S);
+  const h=(x,y)=>height[(((y%S)+S)%S)*S+(((x%S)+S)%S)];
+  for(let y=0;y<S;y++) for(let x=0;x<S;x++){
+    const avg=(h(x-3,y)+h(x+3,y)+h(x,y-3)+h(x,y+3)+h(x-6,y-6)+h(x+6,y+6))*0.1667;
+    const ao=clamp01(0.82+(h(x,y)-avg)*1.9);
+    const i=(y*S+x)*4, v=Math.round(ao*255);
+    img.data[i]=img.data[i+1]=img.data[i+2]=v; img.data[i+3]=255;
+  }
+  ctx.putImageData(img,0,0); return c;
+}
+// multi-scale detail: add micro grain to height before normal bake
+function detailHeight(height,amt,seed){
+  const out=new Float32Array(height.length);
+  for(let y=0;y<S;y++) for(let x=0;x<S;x++){
+    let n=(x*374761393+y*668265263+seed*974711)>>>0;
+    n=(n^(n>>13))*1274126177>>>0; n=(n^(n>>16))>>>0;
+    out[y*S+x]=height[y*S+x]+((n&1023)/1023-0.5)*amt;
+  }
+  return out;
+}
+
 // ---------- renderer / scene ----------
 const canvas=document.getElementById("c");
 const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:"high-performance"});
@@ -252,6 +280,7 @@ scene.add(sun); scene.add(sun.target);
 function placeSun(){
   const az=state.sun*Math.PI/180, el=state.sunH*Math.PI/180, d=120;
   sun.position.set(Math.cos(el)*Math.sin(az)*d,Math.sin(el)*d,Math.cos(el)*Math.cos(az)*d);
+  if(typeof labUniforms!=="undefined") labUniforms.uSunDir.value.copy(sun.position).normalize();
   document.getElementById("sunOut").textContent=Math.round(state.sun)+"°";
   document.getElementById("sunHOut").textContent=Math.round(state.sunH)+"°";
 }
@@ -285,19 +314,109 @@ function tex(cnv,srgb){
   if(srgb) t.colorSpace=THREE.SRGBColorSpace;
   return t;
 }
+
+// Researched shader layer (see README): macro variation anti-tiling,
+// staged wetness (damp darken -> film -> flat puddle), hashed crystal
+// glints (snow/sand), backlit translucency (grass/snow), water Fresnel.
+const KIND={grass:0,mud:1,water:2,sand:3,rock:4,snow:5};
+const labUniforms={uTime:{value:0},uSunDir:{value:new THREE.Vector3(0,1,0)}};
+function enhanceMaterial(key,m){
+  const uni={uTime:labUniforms.uTime,uSunDir:labUniforms.uSunDir,
+    uWet:{value:MAT_DEFS[key].wet},uGlint:{value:MAT_DEFS[key].glint},
+    uLightIn:{value:MAT_DEFS[key].lightIn},uKind:{value:KIND[key]}};
+  m.userData.uni=uni;
+  m.onBeforeCompile=sh=>{
+    Object.assign(sh.uniforms,uni);
+    sh.vertexShader="varying vec3 vLabWP; varying vec3 vLabWN;\n"+sh.vertexShader.replace(
+      "#include <displacementmap_vertex>",
+      `#include <displacementmap_vertex>
+       vLabWP=(modelMatrix*vec4(transformed,1.0)).xyz;
+       vLabWN=normalize(mat3(modelMatrix)*objectNormal);`);
+    sh.fragmentShader=(`
+      varying vec3 vLabWP; varying vec3 vLabWN;
+      uniform float uTime,uWet,uGlint,uLightIn,uKind; uniform vec3 uSunDir;
+      float gLabWet; float gLabPuddle; vec2 gLabP;
+      float labHash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float labNoise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(labHash(i),labHash(i+vec2(1,0)),f.x),
+                   mix(labHash(i+vec2(0,1)),labHash(i+vec2(1,1)),f.x),f.y); }
+      float labFbm(vec2 p){ return labNoise(p)*0.55+labNoise(p*2.13+5.2)*0.30
+                                   +labNoise(p*4.41+9.7)*0.15; }
+    `)+sh.fragmentShader
+    .replace("#include <map_fragment>",`#include <map_fragment>
+      { vec3 an=abs(normalize(vLabWN));
+        gLabP = an.y>0.55 ? vLabWP.xz : (an.x>an.z ? vLabWP.zy : vLabWP.xy);
+        float macro=labFbm(gLabP*0.075);                    // macro variation
+        diffuseColor.rgb*=0.86+0.28*macro;
+        float wetN=labFbm(gLabP*0.33+3.1);
+        float porous=(uKind<0.5||uKind>2.5&&uKind<4.5)?1.0:0.0; // grass/sand/rock
+        if(uKind>0.5&&uKind<1.5) porous=1.0;                       // mud
+        gLabWet=uWet*smoothstep(0.34,0.78,wetN)*porous;
+        gLabPuddle=(uKind>0.5&&uKind<1.5)
+          ? uWet*smoothstep(0.60,0.76,labFbm(gLabP*0.20+7.7)) : 0.0;
+        // damp porous material: albedo toward its square, richer not black
+        diffuseColor.rgb=mix(diffuseColor.rgb,
+          pow(max(diffuseColor.rgb,vec3(0.001)),vec3(1.38))*0.72,
+          clamp(gLabWet*0.9+gLabPuddle*0.6,0.0,1.0));
+      }`)
+    .replace("#include <roughnessmap_fragment>",`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,0.34,gLabWet*0.65);   // damp film
+      roughnessFactor=mix(roughnessFactor,0.06,gLabPuddle);     // standing water`)
+    .replace("#include <normal_fragment_maps>",`#include <normal_fragment_maps>
+      normal=normalize(mix(normal,nonPerturbedNormal,gLabPuddle*0.88)); // flat puddle`)
+    .replace("#include <opaque_fragment>",`
+      { vec3 wn=normalize(vLabWN);
+        vec3 vd=normalize(cameraPosition-vLabWP);
+        float dist=length(cameraPosition-vLabWP);
+        // hashed crystal glints, two scales cross-faded by distance
+        if(uGlint>0.01){
+          float fade=clamp(1.0-dist/70.0,0.0,1.0);
+          float g=0.0;
+          for(int li=0;li<2;li++){
+            float scale=li==0?26.0:8.0;
+            vec2 cell=floor(gLabP*scale);
+            float h1=labHash(cell+float(li)*17.0);
+            vec3 facet=normalize(wn+vec3(labHash(cell+1.7)-0.5,
+              labHash(cell+4.3)-0.5,labHash(cell+8.9)-0.5)*0.85);
+            vec3 hv=normalize(normalize(uSunDir)+vd);
+            float spec=pow(max(dot(facet,hv),0.0),160.0);
+            g+=step(0.90,h1)*spec*(li==0?fade:1.0-fade*0.55);
+          }
+          outgoingLight+=vec3(1.0,0.98,0.94)*g*uGlint*2.4;
+        }
+        // backlit translucency: grass glow / snow subsurface wrap
+        float back=pow(max(dot(vd,-normalize(uSunDir)),0.0),3.0);
+        if(uKind<0.5) outgoingLight+=vec3(0.30,0.72,0.16)*back*uLightIn*0.55;
+        if(uKind>4.5) outgoingLight+=vec3(0.55,0.68,0.95)*back*uLightIn*0.45;
+        // water: extra Fresnel sky mirror at grazing angles
+        if(uKind>1.5&&uKind<2.5){
+          float fres=pow(1.0-max(dot(vd,wn),0.0),5.0);
+          outgoingLight+=vec3(0.45,0.65,0.88)*fres*0.55;
+          float caust=pow(labNoise(gLabP*2.6+uTime*0.35),6.0);
+          outgoingLight+=vec3(0.5,0.85,0.9)*caust*0.35;      // caustic flecks
+        }
+      }
+      #include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey=()=>"lab-"+key;
+}
 const MATS={};
 for(const key in MAT_DEFS){
   const p=PAINTERS[key]();
-  const map=tex(p.alb,true), normal=tex(normalCanvas(p.height,2.2)),
-        rough=tex(p.rgh), disp=tex(heightCanvas(p.height));
+  const detailAmt={grass:0.16,mud:0.10,water:0.05,sand:0.22,rock:0.20,snow:0.12}[key];
+  const map=tex(p.alb,true),
+        normal=tex(normalCanvas(detailHeight(p.height,detailAmt,key.length*131),2.2)),
+        rough=tex(p.rgh), disp=tex(heightCanvas(p.height)), ao=tex(aoCanvas(p.height));
   const m=new THREE.MeshPhysicalMaterial({
-    map, normalMap:normal, roughnessMap:rough, displacementMap:disp,
+    map, normalMap:normal, roughnessMap:rough, displacementMap:disp, aoMap:ao,
+    aoMapIntensity:key==="rock"?1.0:key==="mud"?0.85:0.6,
     displacementScale:0.06, displacementBias:-0.03,
     metalness:0, roughness:1, envMapIntensity:0.5,
     specularIntensity:0.6, ior:1.45,
   });
   if(key==="water"){ m.transparent=true; m.opacity=0.92; m.side=THREE.DoubleSide; }
-  MATS[key]={mat:m,maps:[map,normal,rough,disp],map,normal};
+  MATS[key]={mat:m,maps:[map,normal,rough,disp,ao],map,normal,rough,disp,uniforms:null};
+  enhanceMaterial(key,m);
 }
 function applyMat(key){
   const s=state.mats[key], e=MATS[key], m=e.mat;
@@ -317,6 +436,8 @@ function applyMat(key){
   m.emissive=new THREE.Color(key==="water"?0x0a3a55:key==="snow"?0x36455c:0x000000);
   m.emissiveIntensity=s.lightIn*(key==="water"?0.5:key==="snow"?0.35:0);
   for(const t of e.maps) t.repeat.set(3/s.tile,3/s.tile);
+  const uni=m.userData.uni;
+  if(uni){ uni.uWet.value=s.wet; uni.uGlint.value=s.glint; uni.uLightIn.value=s.lightIn; }
   m.needsUpdate=true;
 }
 for(const k in MAT_DEFS) applyMat(k);
@@ -474,7 +595,7 @@ function makeTree(seed,x,z,scale){
 }
 
 // ---------- procedural grass blades (no two alike, no depth texture) ----------
-const grassUniforms={uTime:{value:0}};
+const grassUniforms={uTime:{value:0},uSunDir:labUniforms.uSunDir};
 {
   // one tapered, bent blade; per-instance scale/lean/rotation/colour
   // makes every blade different. Flat texture only (vertex gradient),
@@ -498,7 +619,8 @@ const grassUniforms={uTime:{value:0}};
     sheenRoughness:0.5,emissive:new THREE.Color(0x1a3a10),emissiveIntensity:0.35});
   mat.onBeforeCompile=sh=>{
     sh.uniforms.uTime=grassUniforms.uTime;
-    sh.vertexShader="uniform float uTime;\n"+sh.vertexShader.replace(
+    sh.uniforms.uSunDir=grassUniforms.uSunDir;
+    sh.vertexShader="uniform float uTime; varying vec3 vGrassWP; varying float vGrassT;\n"+sh.vertexShader.replace(
       "#include <begin_vertex>",
       `#include <begin_vertex>
        #ifdef USE_INSTANCING
@@ -506,7 +628,19 @@ const grassUniforms={uTime:{value:0}};
          float sway = sin(uTime*1.9+ph)*0.06 + sin(uTime*3.7+ph*1.3)*0.02;
          transformed.x += sway*uv.y*uv.y;
          transformed.z += sway*0.6*uv.y*uv.y;
+       #endif
+       vGrassT=uv.y;
+       #ifdef USE_INSTANCING
+         vGrassWP=(modelMatrix*instanceMatrix*vec4(transformed,1.0)).xyz;
+       #else
+         vGrassWP=(modelMatrix*vec4(transformed,1.0)).xyz;
        #endif`);
+    sh.fragmentShader="varying vec3 vGrassWP; varying float vGrassT; uniform vec3 uSunDir;\n"+
+      sh.fragmentShader.replace("#include <opaque_fragment>",
+      `{ vec3 vd=normalize(cameraPosition-vGrassWP);
+         float back=pow(max(dot(vd,-normalize(uSunDir)),0.0),3.0);
+         outgoingLight+=vec3(0.32,0.75,0.18)*back*vGrassT*0.8; }
+       #include <opaque_fragment>`);
   };
   const COUNT=9000;
   const inst=new THREE.InstancedMesh(geo,mat,COUNT);
@@ -699,11 +833,13 @@ function frame(now){
   requestAnimationFrame(frame);
 { const l=document.getElementById("loading"); if(l) l.remove(); }
   const dt=Math.min(0.05,(now-last)/1000); last=now; elapsed+=dt;
-  grassUniforms.uTime.value=elapsed;
+  grassUniforms.uTime.value=elapsed; labUniforms.uTime.value=elapsed;
   // water flows: scroll albedo + normal at different rates
   const w=MATS.water;
   w.map.offset.set((elapsed*0.014)%1,(elapsed*0.009)%1);
   w.normal.offset.set((-elapsed*0.011)%1,(elapsed*0.017)%1);
+  w.rough.offset.set((elapsed*0.008)%1,(-elapsed*0.006)%1);
+  w.disp.offset.set((-elapsed*0.005)%1,(elapsed*0.007)%1);
   stepPlayer(dt);
   renderer.render(scene,camera);
 }

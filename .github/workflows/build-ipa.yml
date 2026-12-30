@@ -45,9 +45,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry "Texture Lab v1.0.ipa" Payload
-          ls -lh "Texture Lab v1.0.ipa"
+          zip -qry "Texture Lab v2.0.ipa" Payload
+          ls -lh "Texture Lab v2.0.ipa"
       - uses: actions/upload-artifact@v4
         with:
           name: Texture-Lab-IPA
-          path: "Texture Lab v1.0.ipa"
+          path: "Texture Lab v2.0.ipa"
