@@ -1,8 +1,10 @@
 "use strict";
-/* Texture Lab v2.1 — walkable material test world for Sky Bounty textures.
-   v2.1: shootable materials (snow/sand particle bursts, rock cracks only
-   on impact, grass trample), soil-simulation grass colour, multi-map
-   procedural water waves with the transmission pass removed for speed.
+/* Texture Lab v2.2 — walkable material test world for Sky Bounty textures.
+   v2.2: higher-quality water (1024px wave maps, third detail-normal layer,
+   sun glitter path, sky-gradient Fresnel reflection, layered foam) with
+   the transmission pass still removed for speed; tree roots are real
+   tapered 3D geometry conforming to the ground, not a flat skirt.
+   v2.1: shootable materials, soil-simulation grass colour.
    Six materials, each on floor / wall / curved / slanted surfaces.
    Procedural 1024px albedo + height -> normal + roughness, anisotropy,
    mipmaps: crisp up close, no blur. Sliders tune depth / roughness /
@@ -14,8 +16,8 @@ const MAT_DEFS = {
     note:"Soil simulation drives colour: moist rich soil = deep green, dry = straw, trampled = brown. Shoot/walk to trample."},
   mud:{label:"Mud", depth:1.15, rough:0.62, reflect:0.55, lightIn:0.08, tile:1.0, wet:0.85, glint:0.0,
     note:"Three wet states: damp darkening (albedo squared), film, flat puddles roughness 0.06 (RDR2-style wetness)."},
-  water:{label:"Water", depth:0.70, rough:0.10, reflect:1.00, lightIn:0.70, tile:1.0, wet:1.0, glint:0.35,
-    note:"Procedural multi-map waves: swell normal + chop normal + foam mask, Fresnel sky mirror. No transmission pass."},
+  water:{label:"Water", depth:0.85, rough:0.07, reflect:1.10, lightIn:0.70, tile:1.0, wet:1.0, glint:0.45,
+    note:"1024px swell+chop+detail normals, layered foam, sun glitter, sky Fresnel. No transmission pass, stays fast."},
   sand:{label:"Sand", depth:0.80, rough:0.95, reflect:0.22, lightIn:0.25, tile:1.0, wet:0.15, glint:0.85,
     note:"Macro ripples + micro grain glints: sparse near-zero-roughness specks catch low sun (Horizon sand)."},
   rock:{label:"Rock", depth:1.50, rough:0.82, reflect:0.30, lightIn:0.05, tile:1.0, wet:0.20, glint:0.15,
@@ -274,19 +276,24 @@ function detailHeight(height,amt,seed){
 }
 
 // ---------- procedural wave maps (water) ----------
-// Three tileable 512px maps determine the waves together:
+// Tileable maps determine the waves together (v2.2: normals at 1024px
+// for crisp close-up detail; sampling cost is the same as 512px, only
+// memory/generation grow, and generation uses two noise octaves instead
+// of five-octave fbm to pay for it):
 //  1. swell normal  — large slow directional waves
 //  2. chop normal   — small fast cross waves, different direction
-//  3. foam mask     — crest foam + sparkle, thresholded in shader
-// Integer wave frequencies => perfectly tileable. 512px keeps the
-// per-frame sampling cheap on phone GPUs.
+//     (also re-sampled rotated/tiny in shader as a third detail layer)
+//  3. foam mask     — crest foam + sparkle, thresholded in shader (512px)
+// Integer wave frequencies => perfectly tileable.
 function waveHeightField(size,waves,noiseSeed,noiseAmt){
-  const h=new Float32Array(size*size), nf=fbmFactory(noiseSeed);
+  const h=new Float32Array(size*size);
+  const n1=makeNoise(noiseSeed,32), n2=makeNoise(noiseSeed+7,96);
   for(let y=0;y<size;y++) for(let x=0;x<size;x++){
     const u=x/size, v=y/size; let val=0, tot=0;
     for(const [fx,fy,amp,ph] of waves){
       val+=Math.sin((u*fx+v*fy)*6.28318+ph)*amp; tot+=amp; }
-    h[y*size+x]=0.5+0.5*(val/tot)+(nf(u,v)-0.5)*noiseAmt;
+    const nz=n1(u,v)*0.65+n2(u,v)*0.35;
+    h[y*size+x]=0.5+0.5*(val/tot)+(nz-0.5)*noiseAmt;
   }
   return h;
 }
@@ -306,25 +313,29 @@ function normalCanvasSized(height,size,strength){
   ctx.putImageData(img,0,0); return c;
 }
 function makeWaveMaps(){
-  const WS=512;
-  const swellH=waveHeightField(WS,[[3,1,1,0],[5,-2,0.6,1.7],[2,4,0.45,3.9],[7,3,0.3,0.6]],401,0.22);
-  const chopH=waveHeightField(WS,[[11,-6,1,2.1],[17,9,0.55,0.4],[-8,14,0.5,4.4],[23,-13,0.3,1.2]],409,0.3);
-  // foam mask: high where swell crests, broken up by chop + noise
-  const foam=document.createElement("canvas"); foam.width=foam.height=WS;
-  const fx=foam.getContext("2d"), img=fx.createImageData(WS,WS);
-  const nf=fbmFactory(419);
-  for(let y=0;y<WS;y++) for(let x=0;x<WS;x++){
-    const i=y*WS+x;
-    const crest=clamp01((swellH[i]-0.72)*4.2);
-    const broken=clamp01(crest*(0.35+chopH[i]*0.9)*(0.4+nf(x/WS*3%1,y/WS*3%1)*1.1));
-    const sparkle=clamp01((chopH[i]-0.86)*6)*0.5;
+  const WS=1024, FS=512;
+  const swellH=waveHeightField(WS,[[3,1,1,0],[5,-2,0.6,1.7],[2,4,0.45,3.9],
+    [7,3,0.3,0.6],[9,-5,0.18,2.8],[13,8,0.10,5.1]],401,0.20);
+  const chopH=waveHeightField(WS,[[11,-6,1,2.1],[17,9,0.55,0.4],[-8,14,0.5,4.4],
+    [23,-13,0.3,1.2],[31,19,0.18,3.3],[-27,-21,0.14,0.9]],409,0.28);
+  // foam mask at 512px: high where swell crests, broken up by chop+noise.
+  // G/B channels carry swell/chop height for shader foam animation.
+  const foam=document.createElement("canvas"); foam.width=foam.height=FS;
+  const fx=foam.getContext("2d"), img=fx.createImageData(FS,FS);
+  const nf=makeNoise(419,48), nf2=makeNoise(421,144);
+  for(let y=0;y<FS;y++) for(let x=0;x<FS;x++){
+    const i=y*FS+x, si=(y*2)*WS+(x*2);
+    const crest=clamp01((swellH[si]-0.70)*4.4);
+    const lace=nf(x/FS*3%1,y/FS*3%1)*0.6+nf2(x/FS*3%1,y/FS*3%1)*0.4;
+    const broken=clamp01(crest*(0.30+chopH[si]*0.95)*(0.25+lace*1.25));
+    const sparkle=clamp01((chopH[si]-0.85)*6)*0.5;
     const v=Math.round(clamp01(broken+sparkle)*255);
-    img.data[i*4]=v; img.data[i*4+1]=Math.round(clamp01(swellH[i])*255);
-    img.data[i*4+2]=Math.round(clamp01(chopH[i])*255); img.data[i*4+3]=255;
+    img.data[i*4]=v; img.data[i*4+1]=Math.round(clamp01(swellH[si])*255);
+    img.data[i*4+2]=Math.round(clamp01(chopH[si])*255); img.data[i*4+3]=255;
   }
   fx.putImageData(img,0,0);
-  return {swell:normalCanvasSized(swellH,WS,1.6),
-          chop:normalCanvasSized(chopH,WS,2.4), foam};
+  return {swell:normalCanvasSized(swellH,WS,1.7),
+          chop:normalCanvasSized(chopH,WS,2.5), foam};
 }
 
 // ---------- renderer / scene ----------
@@ -411,8 +422,10 @@ function enhanceMaterial(key,m){
          vec4 wp0=modelMatrix*vec4(transformed,1.0);
          float wv=sin(wp0.x*0.55+uTime*1.35)*0.5
                  +sin(wp0.z*0.42-uTime*1.05)*0.35
-                 +sin((wp0.x+wp0.z)*0.23+uTime*0.7)*0.4;
-         transformed+=objectNormal*wv*0.035;
+                 +sin((wp0.x+wp0.z)*0.23+uTime*0.7)*0.4
+                 +sin(wp0.x*1.35-wp0.z*0.9+uTime*2.1)*0.16
+                 +sin(wp0.z*1.9+wp0.x*0.6-uTime*2.6)*0.10;
+         transformed+=objectNormal*wv*0.034;
        }
        vLabWP=(modelMatrix*vec4(transformed,1.0)).xyz;
        vLabWN=normalize(mat3(modelMatrix)*objectNormal);`);
@@ -452,30 +465,47 @@ function enhanceMaterial(key,m){
             smoothstep(0.60,0.82,labFbm(gLabP*0.22+23.7))*0.40); // moist rich
           diffuseColor.rgb*=0.88+0.24*dry;                    // blade-scale grain
         }
-        if(uKind>1.5&&uKind<2.5){ // water foam from foam mask map
+        if(uKind>1.5&&uKind<2.5){ // layered foam: crest lace + fine flecks
           vec2 fuv=gLabP*0.055+vec2(uTime*0.006,uTime*0.004);
           vec3 fm=texture2D(uWaveFoam,fuv).rgb;
-          float foam=smoothstep(0.42,0.85,fm.r
-            +0.25*sin(uTime*0.9+fm.g*12.56));
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.92,0.98,1.0),foam*0.75);
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.10,0.45,0.55),
-            fm.b*0.25);                                       // chop tint
+          float crest=smoothstep(0.40,0.85,fm.r
+            +0.28*sin(uTime*0.9+fm.g*12.56));
+          vec3 fm2=texture2D(uWaveFoam,
+            gLabP*0.19+vec2(-uTime*0.013,uTime*0.009)).rgb;
+          float flecks=smoothstep(0.55,0.92,fm2.r
+            +0.20*sin(uTime*1.7+fm2.b*12.56));
+          float foam=clamp(crest*0.85+flecks*0.45,0.0,1.0);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.94,0.985,1.0),foam*0.80);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.08,0.42,0.52),
+            fm.b*0.28);                                       // chop tint
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.02,0.16,0.30),
+            smoothstep(0.55,0.15,fm.g)*0.35);                 // deep troughs
         }
       }`)
     .replace("#include <roughnessmap_fragment>",`#include <roughnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,0.34,gLabWet*0.65);   // damp film
-      roughnessFactor=mix(roughnessFactor,0.06,gLabPuddle);     // standing water`)
+      roughnessFactor=mix(roughnessFactor,0.06,gLabPuddle);     // standing water
+      if(uKind>1.5&&uKind<2.5) roughnessFactor*=0.55;          // crisp sun path`)
     .replace("#include <normal_fragment_maps>",`#include <normal_fragment_maps>
       normal=normalize(mix(normal,nonPerturbedNormal,gLabPuddle*0.88)); // flat puddle
       if(uKind>1.5&&uKind<2.5){
-        // two procedural normal maps, different scale/direction/speed:
-        // swell (large, slow) + chop (small, fast, cross-current)
+        // three normal layers, different scale/direction/speed: swell
+        // (large, slow) + chop (small, fast, cross-current) + micro
+        // detail (chop map re-sampled tiny + rotated). Fine layers fade
+        // with distance so they sparkle up close, never shimmer far away.
+        float wdist=length(cameraPosition-vLabWP);
+        float fineFade=clamp(1.0-wdist/55.0,0.12,1.0);
         vec2 uv1=gLabP*0.045+vec2(uTime*0.0085,uTime*0.0052);
         vec2 uv2=gLabP*0.16+vec2(-uTime*0.021,uTime*0.016);
+        vec2 uv3=vec2(gLabP.x*0.62-gLabP.y*0.38,
+                      gLabP.x*0.38+gLabP.y*0.62)
+                 +vec2(uTime*0.045,-uTime*0.033);
         vec3 n1=texture2D(uWaveSwell,uv1).xyz*2.0-1.0;
         vec3 n2=texture2D(uWaveChop,uv2).xyz*2.0-1.0;
-        vec3 wp=vec3(n1.x*0.75+n2.x*0.45,0.0,n1.y*0.75+n2.y*0.45);
-        normal=normalize(normal+mat3(viewMatrix)*wp*0.55);
+        vec3 n3=texture2D(uWaveChop,uv3).xyz*2.0-1.0;
+        vec3 wp=vec3(n1.x*0.80+n2.x*0.50*fineFade+n3.x*0.30*fineFade,0.0,
+                     n1.y*0.80+n2.y*0.50*fineFade+n3.y*0.30*fineFade);
+        normal=normalize(normal+mat3(viewMatrix)*wp*0.58);
       }`)
     .replace("#include <opaque_fragment>",`
       { vec3 wn=normalize(vLabWN);
@@ -501,12 +531,27 @@ function enhanceMaterial(key,m){
         float back=pow(max(dot(vd,-normalize(uSunDir)),0.0),3.0);
         if(uKind<0.5) outgoingLight+=vec3(0.26,0.58,0.14)*back*uLightIn*0.34;
         if(uKind>4.5) outgoingLight+=vec3(0.55,0.68,0.95)*back*uLightIn*0.45;
-        // water: extra Fresnel sky mirror at grazing angles
+        // water: Schlick Fresnel against the *perturbed* normal, sky
+        // gradient reflection, sun glitter path, deep-water absorption.
+        // All analytic — no reflection/transmission render pass.
         if(uKind>1.5&&uKind<2.5){
-          float fres=pow(1.0-max(dot(vd,wn),0.0),5.0);
-          outgoingLight+=vec3(0.45,0.65,0.88)*fres*0.55;
-          float caust=pow(labNoise(gLabP*2.6+uTime*0.35),6.0);
-          outgoingLight+=vec3(0.5,0.85,0.9)*caust*0.35;      // caustic flecks
+          vec3 wN=normalize(inverseTransformDirection(normal,viewMatrix));
+          float ndv=max(dot(vd,wN),0.0);
+          float fres=0.02+0.98*pow(1.0-ndv,5.0);             // F0 water ~0.02
+          vec3 refl=reflect(-vd,wN);
+          vec3 sky=mix(vec3(0.78,0.88,0.97),vec3(0.20,0.46,0.82),
+                       pow(clamp(refl.y,0.0,1.0),0.65));
+          sky=mix(vec3(0.42,0.55,0.62),sky,smoothstep(-0.08,0.12,refl.y));
+          vec3 hv=normalize(normalize(uSunDir)+vd);
+          float spec=pow(max(dot(wN,hv),0.0),340.0)*2.6      // glitter path
+                    +pow(max(dot(wN,hv),0.0),48.0)*0.28;      // broad sheen
+          vec3 deep=vec3(0.012,0.14,0.24)*(0.55+0.45*uLightIn);
+          outgoingLight=mix(outgoingLight,deep,(1.0-fres)*0.34);
+          outgoingLight+=sky*fres*0.85;
+          outgoingLight+=vec3(1.0,0.97,0.90)*spec*(0.35+0.65*fres);
+          float caust=pow(labNoise(gLabP*2.6+uTime*0.35),6.0)
+                     +pow(labNoise(gLabP*4.7-uTime*0.5),8.0);
+          outgoingLight+=vec3(0.5,0.85,0.9)*caust*0.28*(1.0-fres);
         }
       }
       #include <opaque_fragment>`);
@@ -661,6 +706,79 @@ const barkMat=(()=>{
   return new THREE.MeshStandardMaterial({map:tex(p.alb,true),
     normalMap:tex(normalCanvas(p.height,2.6)),roughness:0.95});
 })();
+
+// Tapered root tubes merged into one geometry per tree.
+// Path per root: starts inside the trunk high up (buttress flare),
+// arcs outward/down, then runs along the sampled ground surface with
+// its belly buried, tip diving under. Cross-section is a flattened
+// ellipse (wide, low ridge) tapering to a point.
+function buildRoots(seed,x,z,baseY,trunkR,scale,r){
+  const verts=[],uvs=[],idx=[];
+  const RINGS=10, SIDES=8;
+  function addRoot(angle,lenMul,r0,phase){
+    const dx=Math.cos(angle), dz=Math.sin(angle);
+    const px=-dz, pz=dx;                       // horizontal perpendicular
+    // ground drop along this direction decides length (downhill longer)
+    const probe=heightAt(x+dx*trunkR*6,z+dz*trunkR*6);
+    const drop=baseY-probe;
+    const len=trunkR*(6.2+lenMul*2.4)+Math.max(0,drop)*1.5
+              -Math.max(0,-drop)*0.9;
+    const wiggle=(r()-0.5)*0.55;               // roots snake, not spokes
+    const ringStart=[];
+    for(let i=0;i<=RINGS;i++){
+      const t=i/RINGS;
+      const dist=trunkR*0.45+len*Math.pow(t,0.92);
+      const sway=Math.sin(t*3.4+phase)*wiggle*trunkR*t;
+      const cx=x+dx*dist+px*sway, cz=z+dz*dist+pz*sway;
+      const gy=heightAt(cx,cz);
+      const rad=r0*Math.pow(1-t,0.72)+0.012;   // taper to a point
+      // centre height: high on trunk at t=0 (buttress), easing down to
+      // ground+rad*0.30 (belly buried, ridge proud), tip under soil.
+      const trunkY=baseY+trunkR*2.5;
+      const groundC=gy+rad*0.30;
+      let cy;
+      if(t<0.30){ const k=t/0.30, e=k*k*(3-2*k);
+        cy=lerp(trunkY,Math.max(groundC,baseY+rad*0.2),e); }
+      else cy=groundC;
+      if(t>0.88) cy=lerp(cy,gy-rad*1.4,(t-0.88)/0.12);  // dive under
+      ringStart.push(verts.length/3);
+      for(let j=0;j<=SIDES;j++){
+        const a=j/SIDES*6.2832;
+        // flattened ellipse cross-section, ridge on top
+        const ox=px*Math.cos(a)*rad*1.18;
+        const oz=pz*Math.cos(a)*rad*1.18;
+        const oy=Math.sin(a)*rad*0.78;
+        verts.push(cx+ox,cy+oy,cz+oz);
+        uvs.push(j/SIDES*2,t*3);
+      }
+    }
+    for(let i=0;i<RINGS;i++) for(let j=0;j<SIDES;j++){
+      const a=ringStart[i]+j, b=ringStart[i+1]+j;
+      idx.push(a,b,a+1, b,b+1,a+1);
+    }
+    // tip cap fan
+    const last=ringStart[RINGS];
+    const tipDist=trunkR*0.45+len*1.06;
+    const tx=x+dx*tipDist, tz=z+dz*tipDist;
+    const tipI=verts.length/3;
+    verts.push(tx,heightAt(tx,tz)-r0*0.9,tz); uvs.push(0.5,3.2);
+    for(let j=0;j<SIDES;j++) idx.push(last+j,tipI,last+j+1);
+  }
+  const nRoots=6+(r()*3|0);                    // 6-8 main roots
+  const a0=r()*6.2832;
+  for(let i=0;i<nRoots;i++){
+    const a=a0+i/nRoots*6.2832+(r()-0.5)*0.5;
+    addRoot(a,r(),trunkR*(0.62+r()*0.30),r()*6.2832);
+    // secondary rootlet branching off between mains, thinner/shorter
+    if(r()<0.65) addRoot(a+0.32+r()*0.25,r()*0.55,
+                         trunkR*(0.26+r()*0.14),r()*6.2832);
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute("position",new THREE.Float32BufferAttribute(verts,3));
+  geo.setAttribute("uv",new THREE.Float32BufferAttribute(uvs,2));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  return geo;
+}
 function makeTree(seed,x,z,scale){
   const r=rng(seed), g=new THREE.Group();
   const baseY=heightAt(x,z);
@@ -677,24 +795,16 @@ function makeTree(seed,x,z,scale){
   const trunk=new THREE.Mesh(tGeo,barkMat);
   trunk.position.set(x,minY-0.55+(trunkH+1.2)/2,z);
   trunk.castShadow=true; trunk.receiveShadow=true; g.add(trunk);
-  // root flare skirt: ring vertices sit ON the sampled ground -> flush,
-  // no floating, on both the curvy hill and the slanted bank.
-  const SEG=20, verts=[], idx=[], uvs=[];
-  for(let i=0;i<=SEG;i++){
-    const a=i/SEG*6.2832, lobe=1+0.38*Math.sin(a*5+seed)+0.18*Math.sin(a*9+seed*2);
-    const rOut=trunkR*3.1*lobe, rIn=trunkR*1.05;
-    const ox=x+Math.cos(a)*rOut, oz=z+Math.sin(a)*rOut;
-    verts.push(x+Math.cos(a)*rIn, baseY+trunkR*1.5, z+Math.sin(a)*rIn);
-    verts.push(ox, heightAt(ox,oz)+0.015, oz);       // outer edge = ground
-    uvs.push(i/SEG*3,1, i/SEG*3,0);
-    if(i<SEG){ const b=i*2; idx.push(b,b+1,b+2, b+1,b+3,b+2); }
-  }
-  const sGeo=new THREE.BufferGeometry();
-  sGeo.setAttribute("position",new THREE.Float32BufferAttribute(verts,3));
-  sGeo.setAttribute("uv",new THREE.Float32BufferAttribute(uvs,2));
-  sGeo.setIndex(idx); sGeo.computeVertexNormals();
-  const skirt=new THREE.Mesh(sGeo,barkMat);
-  skirt.castShadow=true; skirt.receiveShadow=true; g.add(skirt);
+  // REAL 3D ROOTS (v2.2): each root is a tapered tube of geometry
+  // arcing out of the trunk and diving into the ground — modelled
+  // volume with bark shading, not a flat angled skirt/image. Every
+  // ring centre is sampled from heightAt() so roots hug the curvy
+  // hill and the slanted bank: top ridge proud of the soil, belly
+  // buried, tip underground. Downhill roots grow longer, uphill
+  // roots shorter, like a real tree bracing on a slope.
+  const rootGeo=buildRoots(seed,x,z,baseY,trunkR,scale,r);
+  const roots=new THREE.Mesh(rootGeo,barkMat);
+  roots.castShadow=true; roots.receiveShadow=true; g.add(roots);
   // canopy blobs, varied per tree
   const topY=minY-0.55+trunkH+1.2;
   const blobs=4+(r()*3|0);

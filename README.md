@@ -8,8 +8,9 @@ grazing angles. Per-material sliders tune 3D depth, roughness, reflect
 (light bounce), light-in (transmission/sheen glow), tile size, wetness
 and glint; values save on device and can be copied as JSON for Sky Bounty.
 
-Trees sit flush on a curvy hill and a slanted bank (root-flare skirts
-sample the ground). Procedural grass blades are all different
+Trees sit flush on a curvy hill and a slanted bank — roots are real
+tapered 3D tubes arcing out of the trunk and diving into sampled
+ground, longer downhill, shorter uphill. Procedural grass blades are all different
 (size/lean/colour/light) with a flat texture only — no depth map, for
 performance — plus backlit translucency so sun through blades glows.
 
@@ -103,3 +104,24 @@ Device feedback on v2.0, addressed:
   fast, cross-current), foam mask (crest foam + sparkle) — sampled in
   the shader at different scales/directions/speeds, plus vertex
   undulation so the surface itself moves.
+
+## v2.2 — higher-quality water, real 3D tree roots
+
+- **Water:** wave normal maps up from 512px to 1024px (crisper close
+  up; sampling cost unchanged, generation kept fast with two-octave
+  noise). Third micro-detail normal layer (chop map re-sampled tiny
+  and rotated, distance-faded against shimmer). Layered foam: crest
+  lace + fine flecks + deep-trough tinting. Analytic sky-gradient
+  reflection with Schlick Fresnel (F0 0.02) against the perturbed
+  normal, sun glitter path (tight 340-power specular + broad sheen),
+  deep-water absorption looking down, dual caustic flecks, lower
+  roughness for a crisp sun path. Still NO transmission/reflection
+  render pass — the v2.1 FPS fix stands.
+- **Tree roots:** the flat root-flare skirt is gone. Each tree grows
+  6-8 main roots plus thinner secondary rootlets, each a tapered
+  tube of real geometry (flattened-ellipse cross-section, ridge on
+  top) arcing out of the trunk as a buttress, running along ground
+  sampled from `heightAt()` with its belly buried, tip diving under
+  the soil. Roots snake instead of spoking, grow longer downhill
+  and shorter uphill on the slanted bank, and shade/cast shadows
+  with the bark material like the trunk.
